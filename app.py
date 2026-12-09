@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
 import video_tools
-from skills import HANDLERS as SKILL_HANDLERS, SKILLS, load_memories, memory_file
+from skills import HANDLERS as SKILL_HANDLERS, MAX_CHAIN, NEXT_STEP, PASS_TOOL, SKILLS, load_memories, memory_file
 
 HANDLERS = {**SKILL_HANDLERS, **video_tools.HANDLERS}
 
@@ -248,7 +248,46 @@ def find_slime(slimes, slime_id):
     return next((s for s in slimes if s["id"] == slime_id), None)
 
 
-def system_prompt(slime):
+def teammates(slime, everyone=None):
+    """Slimes connected to this one: same room, or next in its line of work. Asleep ones included."""
+    everyone = everyone if everyone is not None else load_slimes()
+    mine = active_skills(slime)
+    nxt = {k for s in mine for k in NEXT_STEP.get(s, [])}
+    team = []
+    for s in everyone:
+        if s["id"] == slime["id"]:
+            continue
+        theirs = set(active_skills(s))
+        is_next = bool(theirs & nxt)
+        if is_next or s["room"] == slime["room"]:
+            team.append((s, is_next))
+    return team
+
+
+def teamwork_prompt(slime, chain_names):
+    team = teammates(slime)
+    awake = [(s, n) for s, n in team if s["awake"] and s["name"] not in chain_names]
+    if not awake:
+        return ""
+    lines = "\n".join(f"- {s['name']}: {s['role'] or 'villager'}"
+                      + (f" ({', '.join(SKILLS[k]['label'] for k in active_skills(s))})" if active_skills(s) else "")
+                      + (" <- usually gets your work next" if n else "") for s, n in awake)
+    asleep = [s["name"] for s, _ in team if not s["awake"]]
+    before = f" This job was passed along by: {' -> '.join(chain_names[:-1])}." if len(chain_names) > 1 else ""
+    return (
+        "\n\nTeamwork: you work with connected slimes, and good work gets passed along like a relay."
+        f"{before} Your teammates who are awake:\n{lines}\n"
+        + (f"Asleep (can't take work): {', '.join(asleep)}.\n" if asleep else "")
+        + "Do your own part first. If the user's goal needs more than your part (for example research "
+        "that should become a post or a video, a script that needs captions or a cover, a video that "
+        "needs editing or an upload kit), pass your finished work to the right teammate with "
+        "pass_to_slime, giving them everything they need and the end goal; they may pass it further. "
+        "When it comes back, give the user the final result and say briefly who did what. For a "
+        "simple question your part answers fully, just answer, and offer to pass it on."
+    )
+
+
+def system_prompt(slime, chain_names=None, relay=True):
     if slime["personality"] == "custom" and slime["custom_personality"]:
         personality = slime["custom_personality"]
     else:
@@ -271,6 +310,8 @@ def system_prompt(slime):
         + ("" if can_search(slime) or "chief" in active_skills(slime) else
            "\n\nYou can't browse the web. If the user needs something looked up, say so kindly and "
            "suggest they ask a slime with the Researcher skill.")
+        + (teamwork_prompt(slime, chain_names or [slime["name"]]) if relay else
+           "\n\nThe Chief gave you this task and is coordinating the team: do only your own part.")
     )
 
 
@@ -426,7 +467,7 @@ def chat(slime_id):
         sources, files = {}, []
         try:
             for kind, value in run_slime(slime, messages, sources, files):
-                yield value if kind == "text" else control({"status": value})
+                yield value if kind == "text" else control(value if kind == "event" else {"status": value})
             if sources:
                 yield control({"sources": [{"url": u, "title": t} for u, t in list(sources.items())[:8]]})
             if files:
@@ -444,17 +485,24 @@ def chat(slime_id):
     return Response(generate(), mimetype="text/plain; charset=utf-8")
 
 
-def run_slime(slime, messages, sources, files, can_delegate=True):
+def run_slime(slime, messages, sources, files, chain=None, relay=True):
     """One slime's turn: stream text, run its tools, repeat until it's done.
 
-    Yields ("text", str) and ("status", str). Web sources and made files are added
-    to `sources` and `files`.
+    Yields ("text", str), ("status", str) and ("event", dict) for hand-offs. Web sources
+    and made files are added to `sources` and `files`. `chain` is who passed this job
+    along so far (names, this slime last); `relay` says whether it may pass work on.
     """
-    skills = [k for k in active_skills(slime) if can_delegate or k != "chief"]
+    chain = chain or [slime["name"]]
+    top = len(chain) == 1 and relay
+    skills = [k for k in active_skills(slime) if top or k != "chief"]
     server_tools = [t for k in skills for t in SKILLS[k].get("tools", [])]
     client_tools = [t for k in skills for t in SKILLS[k].get("client_tools", [])]
+    can_pass = relay and "chief" not in skills and len(chain) < MAX_CHAIN and any(
+        s["awake"] and s["name"] not in chain for s, _ in teammates(slime))
+    if can_pass:
+        client_tools.append(PASS_TOOL)
     effort = "medium" if any(SKILLS[k].get("effort") == "medium" for k in skills) else "low"
-    system = system_prompt(slime)
+    system = system_prompt(slime, chain, relay or top)
     convo = list(messages)
     container = None
     wrote_text = False
@@ -514,35 +562,59 @@ def run_slime(slime, messages, sources, files, can_delegate=True):
         for block in final.content:
             if block.type != "tool_use":
                 continue
-            result = yield from run_client_tool(slime, block, sources, files)
+            result = yield from run_client_tool(slime, block, sources, files, chain)
             results.append({"type": "tool_result", "tool_use_id": block.id, "content": result[:20000]})
         convo.append({"role": "user", "content": results})
 
     yield "text", "\n\n(I had to stop there, that job took too many steps.)"
 
 
-def run_client_tool(slime, block, sources, files):
+def run_helper(slime, helper, task, sources, files, chain, relay):
+    """Let another slime do a task; its progress and hand-offs show live. Returns its answer."""
+    yield "event", {"handoff": {"from": slime["name"], "to": helper["name"]}}
+    answer = []
+    for kind, value in run_slime(helper, [{"role": "user", "content": task}], sources, files,
+                                 chain + [helper["name"]], relay):
+        if kind == "text":
+            answer.append(value)
+        elif kind == "event":
+            yield kind, value
+        else:
+            yield "status", (value if " · " in value else f"{helper['name']} · {value}")[:120]
+    yield "event", {"returned": {"from": helper["name"], "to": slime["name"]}}
+    return "".join(answer).strip() or f"{helper['name']} had no answer."
+
+
+def run_client_tool(slime, block, sources, files, chain=None):
     """Run one of this app's own tools. A generator, so a helper slime's progress shows live."""
     data = block.input if isinstance(block.input, dict) else {}
-    if block.name == "ask_slime":
-        name, task = str(data.get("slime_name", "")).strip(), str(data.get("task", "")).strip()
+    chain = chain or [slime["name"]]
+    if block.name in ("ask_slime", "pass_to_slime"):
+        name = str(data.get("slime_name", "")).strip()
+        if block.name == "ask_slime":
+            task = str(data.get("task", "")).strip()
+        else:
+            work, step = str(data.get("work", "")).strip(), str(data.get("next_step", "")).strip()
+            task = (f"{slime['name']} ({slime['role'] or 'villager'}) passed you this work.\n\n"
+                    f"What to do: {step}\n\nThe work:\n{work}") if work else ""
         with _lock:
-            helper = next((s for s in load_slimes()
+            everyone = load_slimes()
+            helper = next((s for s in everyone
                            if s["name"].lower() == name.lower() and s["id"] != slime["id"]), None)
+            team = {s["id"] for s, _ in teammates(slime, everyone)}
         if not helper or not task:
             return f"No villager called {name!r}. Use an exact name from the list."
+        if block.name == "pass_to_slime" and helper["id"] not in team:
+            return f"{helper['name']} isn't one of your teammates. Pass it to someone on your list."
+        if helper["name"] in chain:
+            return f"{helper['name']} already worked on this job. Pass it to someone new, or finish it yourself."
         if not helper["awake"]:
             return (f"{helper['name']} is asleep (idle). Do it without them, or tell the user they can "
                     f"wake {helper['name']} with the Working button.")
-        yield "status", f"Asking {helper['name']}: {task}"[:120]
-        answer = []
-        for kind, value in run_slime(helper, [{"role": "user", "content": task}], sources, files,
-                                     can_delegate=False):
-            if kind == "text":
-                answer.append(value)
-            else:
-                yield "status", f"{helper['name']} · {value}"[:120]
-        return "".join(answer).strip() or f"{helper['name']} had no answer."
+        verb = "Asking" if block.name == "ask_slime" else "Passing to"
+        yield "status", f"{verb} {helper['name']}: {task if verb == 'Asking' else step}"[:120]
+        return (yield from run_helper(slime, helper, task, sources, files, chain,
+                                      relay=block.name == "pass_to_slime"))
     handler = HANDLERS.get(block.name)
     if not handler:
         return f"Unknown tool {block.name}."
@@ -783,6 +855,7 @@ def clean_messages(msgs):
     return [{"role": m["role"], "content": str(m.get("content", ""))[:50000],
              **({"sources": m["sources"][:8]} if isinstance(m.get("sources"), list) else {}),
              **({"files": m["files"][:10]} if isinstance(m.get("files"), list) else {}),
+             **({"relay": [str(n)[:30] for n in m["relay"][:12]]} if isinstance(m.get("relay"), list) else {}),
              **({"attached": [str(n)[:100] for n in m["attached"][:5]]} if isinstance(m.get("attached"), list) else {})}
             for m in msgs[-200:] if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
 

@@ -270,6 +270,25 @@ SKILLS = {
 }
 
 
+# Who usually gets a skill's work next. Slimes are "connected" (teammates) when they
+# share a room or one's skill comes next in the other's line.
+NEXT_STEP = {
+    "researcher": ["writer", "shorts"], "reader": ["researcher", "writer"], "coder": ["writer"],
+    "trends": ["shorts"], "shorts": ["captions"], "captions": ["covers"], "covers": ["editor"],
+    "editor": ["uploader"],
+}
+MAX_CHAIN = 7   # longest hand-off line, so work can't bounce around forever
+
+PASS_TOOL = tool(
+    "pass_to_slime",
+    "Hand your finished part of the job to a teammate so they can do the next step. You get "
+    "their result back (including anything they passed further down the line).",
+    {"slime_name": {"type": "string", "description": "Exact name of the teammate."},
+     "work": {"type": "string", "description": "Your finished work, in full: they can't see this chat."},
+     "next_step": {"type": "string", "description": "What they should do with it, and the user's end goal."}},
+    ["slime_name", "work", "next_step"])
+
+
 # ---------------------------------------------------------------- memory
 
 def memory_file(slime_id):

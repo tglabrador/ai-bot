@@ -651,6 +651,13 @@ function msgElement(m) {
     st.textContent = "🔍 " + m.status;
     div.appendChild(st);
   }
+  if (m.relay?.length > 1) {
+    const r = document.createElement("div");
+    r.className = "msg-relay";
+    r.textContent = "🔗 " + m.relay.join(" → ");
+    r.title = "Who worked on this, in order";
+    div.appendChild(r);
+  }
   if (m.sources?.length) {
     const box = document.createElement("div");
     box.className = "msg-sources";
@@ -677,7 +684,55 @@ function addMsg(m) {
   return div;
 }
 
+// ---- relay: slimes passing work to each other
+const byName = (name) => slimes.find((s) => s.name === name);
+
+function relayEvent(note, reply) {
+  if (note.handoff) {
+    const { from, to } = note.handoff;
+    const giver = byName(from), taker = byName(to);
+    if (!taker) return;
+    reply.relay ||= [from];
+    if (!reply.relay.includes(to)) reply.relay.push(to);
+    (reply.helpers ||= []).push(taker.id);
+    busy.add(taker.id);
+    syncSeats();
+    els[taker.id]?.classList.add("thinking");
+    if (giver) showBubble(giver.id, `Over to you, ${to}! 📄`, 2200);
+    flyPaper(giver?.id, taker.id, "📄", () => showBubble(taker.id, "On it! 📥", 2200));
+  } else if (note.returned) {
+    const { from, to } = note.returned;
+    const helper = byName(from), boss = byName(to);
+    if (!helper) return;
+    busy.delete(helper.id);
+    els[helper.id]?.classList.remove("thinking");
+    syncSeats();
+    showBubble(helper.id, "Done! ✅", 2000);
+    flyPaper(helper.id, boss?.id, "📨");
+  }
+}
+
+// A little paper flies across the office from one slime to another.
+function flyPaper(fromId, toId, icon, done) {
+  const a = els[fromId], b = els[toId];
+  if (!a || !b) { done?.(); return; }
+  const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+  const p = document.createElement("div");
+  p.className = "flying-paper";
+  p.textContent = icon;
+  p.style.left = ra.left + ra.width / 2 + "px";
+  p.style.top = ra.top + "px";
+  document.body.appendChild(p);
+  const dx = rb.left - ra.left, dy = rb.top - ra.top;
+  p.animate([
+    { transform: "translate(-50%, 0) scale(.6)", opacity: 0 },
+    { transform: `translate(calc(-50% + ${dx / 2}px), ${dy / 2 - 60}px) scale(1.2) rotate(-12deg)`, opacity: 1, offset: 0.5 },
+    { transform: `translate(calc(-50% + ${dx}px), ${dy}px) scale(.8)`, opacity: 0.9 },
+  ], { duration: 1100, easing: "ease-in-out" }).onfinish = () => { p.remove(); done?.(); };
+}
+
 function bubbleFor(status) {
+  if (status.startsWith("Passing to")) return "passing it on… 📄";
   if (status.startsWith("Asking") || status.includes(" · ")) return "delegating… 👑";
   if (status.startsWith("Running") || status.startsWith("Writing")) return "crunching… 🧮";
   if (status.startsWith("Remembered") || status.startsWith("Forgot")) return "noted! 🧠";
@@ -695,7 +750,7 @@ function saveChat(id) {
     topics: t.topics.map(({ id: tid, title, updated, messages }) => ({
       id: tid, title, updated,
       messages: messages.filter((m) => !m.pending && !m.error)
-        .map(({ role, content, sources, files, attached }) => ({ role, content, sources, files, attached })),
+        .map(({ role, content, sources, files, attached, relay }) => ({ role, content, sources, files, attached, relay })),
     })),
   };
   fetch(`/api/chats/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -736,6 +791,7 @@ async function attachFiles(list) {
 // The server mixes small JSON notes into the reply between \x1e and \x1f.
 function parseReply(raw, reply) {
   let text = "";
+  const events = (reply.events = []);
   let i = 0;
   while (i < raw.length) {
     const start = raw.indexOf("\x1e", i);
@@ -748,6 +804,7 @@ function parseReply(raw, reply) {
       if (note.status) reply.status = note.status;
       if (note.sources) reply.sources = note.sources;
       if (note.files) reply.files = note.files;
+      if (note.handoff || note.returned) events.push(note);
     } catch { /* ignore a bad note */ }
     i = end + 1;
   }
@@ -794,11 +851,13 @@ async function sendMessage(e) {
     const decoder = new TextDecoder();
     let raw = "";
     let lastStatus = "";
+    let seenEvents = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       raw += decoder.decode(value, { stream: true });
       parseReply(raw, reply);
+      for (; seenEvents < reply.events.length; seenEvents++) relayEvent(reply.events[seenEvents], reply);
       if (reply.status && reply.status !== lastStatus) {
         lastStatus = reply.status;
         showBubble(id, bubbleFor(reply.status));
@@ -823,6 +882,8 @@ async function sendMessage(e) {
   }
   busy.delete(id);
   els[id]?.classList.remove("thinking");
+  for (const hid of reply.helpers || []) { busy.delete(hid); els[hid]?.classList.remove("thinking"); }
+  delete reply.helpers; delete reply.events;
   syncSeats();   // gets up if you've moved on to another slime
   topic.updated = Date.now();
   saveChat(id);
