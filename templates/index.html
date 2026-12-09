@@ -32,27 +32,29 @@
         </div>
         <p id="empty-room" class="empty-room" hidden>The office is empty. Hire a slime!</p>
       </div>
-      <p class="room-hint">Click a slime or desk to chat · 💤 = idle</p>
+      <p class="room-hint">Click 💬 on a slime to chat · 💤 = idle</p>
     </section>
 
-    <!-- Chat with the selected slime -->
-    <aside class="chat" id="chat-panel" aria-label="Chat">
-      <div class="chat-none" id="chat-none">
-        <div class="chat-none-art">💬</div>
-        <p><strong>Pick a slime</strong><br>Click any slime in the room to talk to it. Each one has its own personality.</p>
+    <!-- Chat pop-up: topics on the left, the conversation on the right -->
+    <aside class="chat chat-pop" id="chat-panel" aria-label="Chat" hidden>
+      <div class="chat-topics" id="chat-topics">
+        <div class="ct-head"><b>Chats</b><button class="btn btn-primary" id="new-topic" type="button" title="Start a new topic">+ New topic</button></div>
+        <div class="topic-list" id="topic-list"></div>
       </div>
-      <div class="chat-main" id="chat-main" hidden>
+      <div class="chat-main" id="chat-main">
         <div class="chat-head">
           <div class="chat-avatar" id="chat-avatar"></div>
           <div class="chat-who">
             <div class="chat-name" id="chat-name"></div>
             <div class="chat-meta" id="chat-meta"></div>
+            <div class="chat-topic" id="chat-topic"></div>
             <div class="chat-skills" id="chat-skills"></div>
           </div>
           <button class="btn btn-ghost awake-btn" id="awake-btn" type="button">☀️ Working</button>
           <button class="btn btn-primary" id="render-btn" type="button" hidden>🎬 Render</button>
           <button class="btn btn-ghost" id="edit-slime">Edit</button>
-          <button class="btn btn-ghost" id="close-chat" title="Close chat (Esc)" aria-label="Close chat">✕</button>
+          <button class="btn btn-ghost" id="topics-btn" type="button" title="Show or hide your chat topics">🗂 Topics</button>
+          <button class="btn btn-ghost" id="close-chat" title="Minimise chat (Esc)" aria-label="Minimise chat">—</button>
         </div>
         <div class="render-panel" id="render-panel" hidden>
           <div class="rp-head"><b>Render a video</b>
@@ -73,6 +75,7 @@
         </form>
       </div>
     </aside>
+    <div class="chat-dock" id="chat-dock" aria-label="Recent chats"></div>
   </div>
 
   <!-- Slime creator -->

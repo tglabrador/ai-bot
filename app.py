@@ -759,7 +759,7 @@ def rendered_video(name):
 
 
 # ---------------------------------------------------------------------------
-# Saved chats (for slimes with the Memory skill)
+# Saved chats: every slime keeps its chats as topics (one conversation each)
 # ---------------------------------------------------------------------------
 
 CHATS_DIR = Path(__file__).parent / "data" / "chats"
@@ -769,15 +769,33 @@ def chat_file(slime_id):
     return CHATS_DIR / f"{re.sub(r'[^a-z0-9]', '', slime_id)}.json"
 
 
+def read_topics(slime_id):
+    f = chat_file(slime_id)
+    if not f.exists():
+        return None
+    data = json.loads(f.read_text(encoding="utf-8"))
+    if isinstance(data, list):  # older saves: one plain list of messages
+        data = {"current": "t1", "topics": [{"id": "t1", "title": "Chat", "updated": 0, "messages": data}]}
+    return data
+
+
+def clean_messages(msgs):
+    return [{"role": m["role"], "content": str(m.get("content", ""))[:50000],
+             **({"sources": m["sources"][:8]} if isinstance(m.get("sources"), list) else {}),
+             **({"files": m["files"][:10]} if isinstance(m.get("files"), list) else {}),
+             **({"attached": [str(n)[:100] for n in m["attached"][:5]]} if isinstance(m.get("attached"), list) else {})}
+            for m in msgs[-200:] if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+
+
 @app.get("/api/chats")
 def saved_chats():
     with _lock:
         slimes = load_slimes()
     out = {}
     for s in slimes:
-        f = chat_file(s["id"])
-        if "memory" in active_skills(s) and f.exists():
-            out[s["id"]] = json.loads(f.read_text(encoding="utf-8"))
+        data = read_topics(s["id"])
+        if data:
+            out[s["id"]] = data
     return jsonify(out)
 
 
@@ -785,16 +803,24 @@ def saved_chats():
 def save_chat(slime_id):
     with _lock:
         slime = find_slime(load_slimes(), slime_id)
-        if not slime or "memory" not in active_skills(slime):
+        if not slime:
             abort(404)
-        msgs = (request.get_json(force=True) or {}).get("messages", [])
-        keep = [{"role": m["role"], "content": str(m.get("content", ""))[:50000],
-                 **({"sources": m["sources"][:8]} if isinstance(m.get("sources"), list) else {}),
-                 **({"files": m["files"][:10]} if isinstance(m.get("files"), list) else {}),
-                 **({"attached": [str(n)[:100] for n in m["attached"][:5]]} if isinstance(m.get("attached"), list) else {})}
-                for m in msgs[-200:] if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+        body = request.get_json(force=True) or {}
+        topics = []
+        for t in (body.get("topics") or [])[:60]:
+            if not isinstance(t, dict):
+                continue
+            msgs = clean_messages(t.get("messages") or [])
+            if not msgs:
+                continue  # empty topics aren't worth keeping
+            topics.append({"id": re.sub(r"[^A-Za-z0-9]", "", str(t.get("id", "")))[:20] or uuid.uuid4().hex[:8],
+                           "title": (str(t.get("title") or "").strip() or "Chat")[:60],
+                           "updated": int(t.get("updated") or 0) if str(t.get("updated") or 0).isdigit() else 0,
+                           "messages": msgs})
         CHATS_DIR.mkdir(parents=True, exist_ok=True)
-        chat_file(slime_id).write_text(json.dumps(keep, indent=2), encoding="utf-8")
+        current = str(body.get("current") or "")
+        chat_file(slime_id).write_text(json.dumps({"current": current, "topics": topics}, indent=2),
+                                       encoding="utf-8")
     return jsonify({"ok": True})
 
 

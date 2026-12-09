@@ -6,7 +6,8 @@ const pickKey = (obj) => { const k = Object.keys(obj); return k[Math.floor(Math.
 
 let OPTIONS = null;      // colours, hats, outfits, glasses, personalities (from the server)
 let slimes = [];
-const chats = {};        // slime id -> [{role, content, pending?, error?}]
+// slime id -> {current: topic id, topics: [{id, title, updated, messages: [{role, content, ...}]}]}
+const topics = {};
 const busy = new Set();  // slimes currently answering
 const rendering = new Set();  // slimes currently rendering a video
 const els = {};          // slime id -> element in the room
@@ -29,7 +30,8 @@ async function loadVillage() {
 
 async function init() {
   await loadVillage();
-  try { Object.assign(chats, await (await fetch("/api/chats")).json()); } catch { /* no saved chats */ }
+  try { Object.assign(topics, await (await fetch("/api/chats")).json()); } catch { /* no saved chats */ }
+  renderDock();
   buildCreatorOptions();
   renderRoom();
   loadInbox();
@@ -186,7 +188,7 @@ function renderSlime(s) {
   if (!el) {
     el = document.createElement("div");
     el.className = "slime";
-    el.innerHTML = `<div class="bubble"></div><span class="zzz" aria-hidden="true">z<small>z</small></span><div class="figure"><div class="shadow"></div><div class="body"><div class="flip"></div></div></div><div class="tag"></div>`;
+    el.innerHTML = `<div class="bubble"></div><button type="button" class="chat-icon" title="Chat" aria-label="Chat">💬</button><span class="zzz" aria-hidden="true">z<small>z</small></span><div class="figure"><div class="shadow"></div><div class="body"><div class="flip"></div></div></div><div class="tag"></div>`;
     el.addEventListener("click", () => selectSlime(s.id));
     els[s.id] = el;
     el._mode = "idle";
@@ -204,6 +206,8 @@ function renderSlime(s) {
   el.querySelector(".tag").textContent = skillIcons(s) + s.name;
   el.title = `${s.name}${s.role ? " · " + s.role : ""}${s.awake ? "" : " (asleep)"}`;
   el.classList.toggle("selected", s.id === selectedId);
+  el.classList.toggle("awake", !!s.awake);
+  el.querySelector(".chat-icon").setAttribute("aria-label", `Chat with ${s.name}`);
   if (el._mode === "seated") snapToSeat(s.id);   // desks move when slimes come and go
   if (!el._started) {                             // first draw: sleepers start at their desk
     el._started = true;
@@ -465,6 +469,93 @@ async function deleteRoom() {
 
 // ---------------------------------------------------------------- chat
 
+// ---- topics: each slime keeps several conversations
+function topicsOf(id) {
+  const t = (topics[id] ||= { current: null, topics: [] });
+  t.topics ||= [];
+  return t;
+}
+
+function newTopic(id) {
+  const t = topicsOf(id);
+  const empty = t.topics.find((x) => !x.messages.length);
+  const topic = empty || { id: Date.now().toString(36), title: "New topic", updated: Date.now(), messages: [] };
+  if (!empty) t.topics.unshift(topic);
+  t.current = topic.id;
+  return topic;
+}
+
+function curTopic(id) {
+  const t = topicsOf(id);
+  return t.topics.find((x) => x.id === t.current) || newTopic(id);
+}
+const curMsgs = (id) => curTopic(id).messages;
+
+function switchTopic(topicId) {
+  topicsOf(selectedId).current = topicId;
+  renderChat();
+  saveChat(selectedId);
+  $("#chat-input").focus();
+}
+
+function timeAgo(ms) {
+  if (!ms) return "";
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return "now";
+  if (m < 60) return m + "m";
+  if (m < 1440) return Math.round(m / 60) + "h";
+  return Math.round(m / 1440) + "d";
+}
+
+function renderTopics(s) {
+  const t = topicsOf(s.id);
+  const list = $("#topic-list");
+  list.innerHTML = "";
+  const sorted = [...t.topics].sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  for (const topic of sorted) {
+    const row = document.createElement("div");
+    row.className = "topic" + (topic.id === t.current ? " active" : "");
+    row.innerHTML = `<button type="button" class="topic-open"><b></b><small></small></button>
+      <span class="topic-tools"><button type="button" data-act="rename" title="Rename">✏️</button><button type="button" data-act="delete" title="Delete">🗑</button></span>`;
+    row.querySelector("b").textContent = topic.title;
+    const last = [...topic.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
+    row.querySelector("small").textContent = topic.messages.length
+      ? `${timeAgo(topic.updated)} · ${(last?.content || "").replace(/\s+/g, " ").slice(0, 40)}` : "No messages yet";
+    row.querySelector(".topic-open").addEventListener("click", () => switchTopic(topic.id));
+    row.querySelector(".topic-tools").addEventListener("click", (e) => {
+      const act = e.target.closest("[data-act]")?.dataset.act;
+      if (act === "rename") {
+        const name = prompt("Name this topic:", topic.title);
+        if (name?.trim()) { topic.title = name.trim().slice(0, 60); renderChat(); saveChat(s.id); }
+      } else if (act === "delete" && confirm(`Delete the topic "${topic.title}"? Its messages will be gone.`)) {
+        t.topics = t.topics.filter((x) => x.id !== topic.id);
+        if (t.current === topic.id) t.current = null;
+        renderChat(); saveChat(s.id);
+      }
+    });
+    list.appendChild(row);
+  }
+}
+
+// The dock: recent chats as little slime heads at the bottom of the screen.
+function renderDock() {
+  const dock = $("#chat-dock");
+  const recent = slimes.filter((s) => s.id === selectedId || busy.has(s.id) || topicsOf(s.id).topics.some((x) => x.messages.length))
+    .sort((a, b) => Math.max(0, ...topicsOf(b.id).topics.map((x) => x.updated || 0)) - Math.max(0, ...topicsOf(a.id).topics.map((x) => x.updated || 0)))
+    .slice(0, 6);
+  dock.innerHTML = "";
+  dock.hidden = !recent.length && !selectedId;
+  for (const s of recent) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "dock-head" + (s.id === selectedId ? " active" : "") + (busy.has(s.id) ? " busy" : "") + (s.awake ? "" : " asleep");
+    b.title = `Chat with ${s.name}`;
+    b.innerHTML = draw(s);
+    b.addEventListener("click", () => (s.id === selectedId ? closeChat() : selectSlime(s.id)));
+    dock.appendChild(b);
+  }
+}
+
 function selectSlime(id) {
   if (!$("#creator").hidden) return;
   selectedId = id;
@@ -483,9 +574,12 @@ function closeChat() {
 
 function renderChat() {
   const s = bySlimeId(selectedId);
-  $("#chat-none").hidden = !!s;
-  $("#chat-main").hidden = !s;
+  $("#chat-panel").hidden = !s;
+  $("#chat-panel").classList.toggle("open", !!s);
+  renderDock();
   if (!s) return;
+  $("#chat-topic").textContent = "💬 " + curTopic(s.id).title;
+  renderTopics(s);
 
   $("#chat-avatar").innerHTML = draw(s);
   $("#chat-name").textContent = s.name;
@@ -505,7 +599,7 @@ function renderChat() {
 
   const log = $("#chat-log");
   log.innerHTML = "";
-  const msgs = chats[s.id] || [];
+  const msgs = curMsgs(s.id);
   if (!msgs.length) {
     const canSearch = hasSkill(s, "researcher");
     addMsg({ role: "hint", content: canSearch
@@ -592,11 +686,19 @@ function bubbleFor(status) {
   return "searching… 🔍";
 }
 
-// Slimes with Memory keep their chat on the server (without attached file data).
+// Every slime keeps its chat topics on the server (without attached file data).
 function saveChat(id) {
-  const messages = (chats[id] || []).filter((m) => !m.pending && !m.error)
-    .map(({ role, content, sources, files, attached }) => ({ role, content, sources, files, attached }));
-  fetch(`/api/chats/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages }) });
+  if (!id) return;
+  const t = topicsOf(id);
+  const body = {
+    current: t.current,
+    topics: t.topics.map(({ id: tid, title, updated, messages }) => ({
+      id: tid, title, updated,
+      messages: messages.filter((m) => !m.pending && !m.error)
+        .map(({ role, content, sources, files, attached }) => ({ role, content, sources, files, attached })),
+    })),
+  };
+  fetch(`/api/chats/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
 // ---- attaching files (File Reader skill)
@@ -662,7 +764,12 @@ async function sendMessage(e) {
   if (!s || !text || busy.has(id)) { pendingFiles.unshift(...files); return; }
   input.value = "";
 
-  const msgs = (chats[id] ||= []);
+  const topic = curTopic(id);
+  const msgs = topic.messages;
+  if (!msgs.some((m) => m.role === "user") && (topic.title === "New topic" || topic.title === "Chat")) {
+    topic.title = text.replace(/\s+/g, " ").slice(0, 40) + (text.length > 40 ? "…" : "");
+  }
+  topic.updated = Date.now();
   const userMsg = { role: "user", content: text };
   if (files.length) { userMsg.attachments = files; userMsg.attached = files.map((f) => f.name); }
   const reply = { role: "assistant", content: "", pending: true };
@@ -696,7 +803,7 @@ async function sendMessage(e) {
         lastStatus = reply.status;
         showBubble(id, bubbleFor(reply.status));
       }
-      if (selectedId === id) {
+      if (selectedId === id && curMsgs(id) === msgs) {
         const last = $("#chat-log").lastElementChild;
         if (last) { last.replaceWith(msgElement(reply)); $("#chat-log").scrollTop = 1e9; }
       }
@@ -717,7 +824,9 @@ async function sendMessage(e) {
   busy.delete(id);
   els[id]?.classList.remove("thinking");
   syncSeats();   // gets up if you've moved on to another slime
-  if (hasSkill(s, "memory")) saveChat(id);
+  topic.updated = Date.now();
+  saveChat(id);
+  renderDock();
   if (selectedId === id) { renderChat(); $("#chat-input").focus(); }
 }
 
@@ -859,7 +968,7 @@ async function deleteSlime() {
   if (!s || !confirm(`Say goodbye to ${s.name}? Their chat will be lost.`)) return;
   await fetch(`/api/slimes/${s.id}`, { method: "DELETE" });
   slimes = slimes.filter((x) => x.id !== s.id);
-  delete chats[s.id];
+  delete topics[s.id];
   if (selectedId === s.id) selectedId = null;
   closeCreator();
   renderRoom();
@@ -947,7 +1056,7 @@ function renderNote(text) {
 
 function showRendered(video, file) {
   const id = selectedId;
-  (chats[id] ||= []).push({ role: "render", video, status: "done", file });
+  curMsgs(id).push({ role: "render", video, status: "done", file });
   $("#render-panel").hidden = true;
   renderChat();
 }
@@ -961,7 +1070,7 @@ async function startRender(video, voice) {
   if (!res.ok) return renderNote(job.error);
   $("#render-panel").hidden = true;
   const msg = { role: "render", video, voice, status: "running", progress: 0, step: job.step };
-  (chats[id] ||= []).push(msg);
+  curMsgs(id).push(msg);
   rendering.add(id);
   syncSeats();
   showBubble(id, "Rolling camera! 🎬", 2500);
@@ -1071,6 +1180,8 @@ $("#new-slime").addEventListener("click", () => openCreator());
 $("#edit-slime").addEventListener("click", () => openCreator(selectedId));
 $("#close-chat").addEventListener("click", closeChat);
 $("#render-btn").addEventListener("click", openRenderPanel);
+$("#new-topic").addEventListener("click", () => { if (selectedId) { newTopic(selectedId); renderChat(); $("#chat-input").focus(); } });
+$("#topics-btn").addEventListener("click", () => $("#chat-panel").classList.toggle("hide-topics"));
 $("#awake-btn").addEventListener("click", () => { const s = bySlimeId(selectedId); if (s) setAwake(s.id, !s.awake); });
 $("#new-room").addEventListener("click", () => openRoomEditor(null));
 $("#room-form").addEventListener("submit", saveRoom);
