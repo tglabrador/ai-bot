@@ -190,11 +190,17 @@ const NAMES = ["Mochi", "Gloop", "Blib", "Squish", "Jelly", "Puddle", "Wobble", 
 let draft = null;
 let editingId = null;
 
+// Creator field -> its list in OPTIONS.
+const LOOK_FIELDS = { ears: "ears", wings: "wings", pattern: "patterns", hat: "hats", outfit: "outfits", glasses: "glasses" };
+const ALL_FIELDS = ["color", ...Object.keys(LOOK_FIELDS), "personality"];
+const sometimes = (field, chance) => (Math.random() < chance ? pickKey(OPTIONS[LOOK_FIELDS[field]]) : "none");
+
 function randomSlime() {
   return {
     name: NAMES[Math.floor(Math.random() * NAMES.length)], role: "",
-    color: pickKey(OPTIONS.colors), hat: pickKey(OPTIONS.hats), outfit: pickKey(OPTIONS.outfits),
-    glasses: Math.random() < 0.5 ? "none" : pickKey(OPTIONS.glasses),
+    color: pickKey(OPTIONS.colors),
+    ears: pickKey(OPTIONS.ears), wings: sometimes("wings", 0.4), pattern: sometimes("pattern", 0.5),
+    hat: sometimes("hat", 0.5), outfit: sometimes("outfit", 0.5), glasses: sometimes("glasses", 0.35),
     personality: pickKey(Object.fromEntries(Object.entries(OPTIONS.personalities).filter(([k]) => k !== "custom"))),
     custom_personality: "",
   };
@@ -203,15 +209,15 @@ function randomSlime() {
 function buildCreatorOptions() {
   $("#f-color").innerHTML = Object.entries(OPTIONS.colors).map(([k, hex]) =>
     `<button type="button" class="swatch" data-key="${k}" title="${k}" aria-label="${k}" style="background:${hex}"></button>`).join("");
-  for (const field of ["hat", "outfit", "glasses"]) {
-    const opts = OPTIONS[field === "glasses" ? "glasses" : field + "s"];
+  for (const [field, list] of Object.entries(LOOK_FIELDS)) {
+    const opts = OPTIONS[list];
     $(`#f-${field}`).innerHTML = Object.entries(opts).map(([k, label]) =>
       `<button type="button" class="chip" data-key="${k}">${label}</button>`).join("");
   }
   $("#f-personality").innerHTML = Object.entries(OPTIONS.personalities).map(([k, p]) =>
     `<button type="button" class="card" data-key="${k}"><b>${p.label}</b><span>${p.blurb}</span></button>`).join("");
 
-  for (const field of ["color", "hat", "outfit", "glasses", "personality"]) {
+  for (const field of ALL_FIELDS) {
     $(`#f-${field}`).addEventListener("click", (e) => {
       const btn = e.target.closest("[data-key]");
       if (!btn) return;
@@ -245,7 +251,7 @@ function syncCreator(syncInputs = true) {
   }
   $("#preview").innerHTML = draw(draft);
   $("#preview-name").textContent = draft.name || "…";
-  for (const field of ["color", "hat", "outfit", "glasses", "personality"]) {
+  for (const field of ALL_FIELDS) {
     for (const b of document.querySelectorAll(`#f-${field} [data-key]`)) {
       b.classList.toggle("active", b.dataset.key === draft[field]);
     }

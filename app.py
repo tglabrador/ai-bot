@@ -31,17 +31,30 @@ _lock = threading.Lock()
 COLORS = {
     "lime": "#8BD450", "mint": "#5ED6B0", "sky": "#5BB8F5", "grape": "#A57CF0",
     "bubblegum": "#F58CC8", "tangerine": "#FFA94D", "lemon": "#F7D94C",
-    "cherry": "#F2626B", "slate": "#8C9AAE",
+    "cherry": "#F2626B", "slate": "#8C9AAE", "ice": "#BFD8FF", "cream": "#F1E7A8",
+    "olive": "#A8AE62", "caramel": "#D9A15B", "midnight": "#4A3F66",
+}
+EARS = {
+    "none": "No ears", "pointy": "Pointy ears", "cat": "Cat ears", "round": "Bear ears",
+    "horns": "Horns", "devil": "Devil horns", "antenna": "Antenna",
+}
+WINGS = {"none": "No wings", "bat": "Bat wings", "feather": "Bird wings", "angel": "Angel wings", "fins": "Fins"}
+PATTERNS = {
+    "none": "Plain", "spots": "Spots", "stripes": "Tiger stripes", "patch": "Patchwork",
+    "belly": "Belly", "mask": "Bandit mask",
 }
 HATS = {
     "none": "No hat", "wizard": "Wizard hat", "crown": "Crown", "chef": "Chef hat",
-    "beanie": "Beanie", "tophat": "Top hat", "pirate": "Pirate hat", "flower": "Flower",
+    "beanie": "Beanie", "tophat": "Top hat", "pirate": "Pirate hat", "flower": "Flower", "leaf": "Leaf sprout",
 }
 OUTFITS = {
     "none": "Nothing", "tie": "Tie", "bowtie": "Bow tie", "labcoat": "Lab coat",
     "hoodie": "Hoodie", "scarf": "Scarf", "cape": "Cape",
 }
-GLASSES = {"none": "No glasses", "round": "Round glasses", "shades": "Sunglasses", "monocle": "Monocle"}
+GLASSES = {
+    "none": "No glasses", "round": "Round glasses", "shades": "Sunglasses", "monocle": "Monocle",
+    "visor": "Cyber visor", "sleepmask": "Sleep mask",
+}
 
 PERSONALITIES = {
     "cheerful": {
@@ -83,13 +96,20 @@ PERSONALITIES = {
 }
 
 DEFAULT_SLIMES = [
-    {"name": "Mochi", "role": "Helper", "color": "lime", "hat": "crown", "outfit": "cape",
-     "glasses": "none", "personality": "cheerful"},
-    {"name": "Professor Gloop", "role": "Researcher", "color": "grape", "hat": "none",
-     "outfit": "labcoat", "glasses": "round", "personality": "professor"},
-    {"name": "Grumbles", "role": "Coder", "color": "sky", "hat": "beanie", "outfit": "hoodie",
-     "glasses": "shades", "personality": "grumpy"},
+    {"name": "Mochi", "role": "Helper", "color": "bubblegum", "ears": "pointy", "wings": "angel",
+     "pattern": "none", "hat": "crown", "outfit": "none", "glasses": "none", "personality": "cheerful"},
+    {"name": "Professor Gloop", "role": "Researcher", "color": "grape", "ears": "round", "wings": "none",
+     "pattern": "belly", "hat": "none", "outfit": "labcoat", "glasses": "round", "personality": "professor"},
+    {"name": "Grumbles", "role": "Coder", "color": "caramel", "ears": "cat", "wings": "none",
+     "pattern": "stripes", "hat": "none", "outfit": "hoodie", "glasses": "visor", "personality": "grumpy"},
 ]
+
+# What gets saved and checked for each slime: field -> (allowed values, default).
+LOOKS = {
+    "color": (COLORS, "lime"), "ears": (EARS, "pointy"), "wings": (WINGS, "none"),
+    "pattern": (PATTERNS, "none"), "hat": (HATS, "none"), "outfit": (OUTFITS, "none"),
+    "glasses": (GLASSES, "none"), "personality": (PERSONALITIES, "cheerful"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -98,21 +118,15 @@ DEFAULT_SLIMES = [
 
 def clean_slime(raw, slime_id=None):
     """Keep only known fields and values, so a bad request can't break the file."""
-    def pick(key, allowed, default):
-        value = raw.get(key)
-        return value if value in allowed else default
-
-    return {
+    slime = {
         "id": slime_id or uuid.uuid4().hex[:8],
         "name": (str(raw.get("name") or "").strip() or "Slime")[:30],
         "role": str(raw.get("role") or "").strip()[:40],
-        "color": pick("color", COLORS, "lime"),
-        "hat": pick("hat", HATS, "none"),
-        "outfit": pick("outfit", OUTFITS, "none"),
-        "glasses": pick("glasses", GLASSES, "none"),
-        "personality": pick("personality", PERSONALITIES, "cheerful"),
         "custom_personality": str(raw.get("custom_personality") or "").strip()[:600],
     }
+    for field, (allowed, default) in LOOKS.items():
+        slime[field] = raw.get(field) if raw.get(field) in allowed else default
+    return slime
 
 
 def load_slimes():
@@ -120,7 +134,9 @@ def load_slimes():
         slimes = [clean_slime(s) for s in DEFAULT_SLIMES]
         save_slimes(slimes)
         return slimes
-    return json.loads(DATA_FILE.read_text(encoding="utf-8"))["slimes"]
+    # Cleaning on load also fills in fields that older saves don't have yet.
+    saved = json.loads(DATA_FILE.read_text(encoding="utf-8"))["slimes"]
+    return [clean_slime(s, s.get("id")) for s in saved]
 
 
 def save_slimes(slimes):
@@ -138,15 +154,15 @@ def system_prompt(slime):
     else:
         personality = PERSONALITIES[slime["personality"]]["prompt"] or PERSONALITIES["cheerful"]["prompt"]
 
-    worn = [HATS[slime["hat"]], OUTFITS[slime["outfit"]], GLASSES[slime["glasses"]]]
-    worn = [w.lower() for w, key in zip(worn, ("hat", "outfit", "glasses")) if slime[key] != "none"]
-    wearing = ", ".join(worn) if worn else "nothing in particular"
+    tables = {"ears": EARS, "wings": WINGS, "pattern": PATTERNS, "hat": HATS, "outfit": OUTFITS, "glasses": GLASSES}
+    looks = [tables[k][slime[k]].lower() for k in tables if slime[k] != "none"]
+    look = f"a {slime['color']} slime" + (f" with {', '.join(looks)}" if looks else "")
 
     return (
         f"You are {slime['name']}, a small, squishy slime who lives in Slime Village and helps the user.\n"
         f"Your job in the village: {slime['role'] or 'friendly helper'}.\n"
         f"Your personality: {personality}\n"
-        f"You are wearing: {wearing}. You can mention it now and then, but don't overdo it.\n\n"
+        f"How you look: {look}. You can mention it now and then, but don't overdo it.\n\n"
         "Stay in character in HOW you talk, but always give genuinely helpful, accurate answers: "
         "your personality changes your voice, never the quality of your help. "
         "Keep replies conversational and fairly short unless the user asks for detail. "
@@ -171,8 +187,8 @@ def village():
     return jsonify({
         "slimes": slimes,
         "max_slimes": MAX_SLIMES,
-        "options": {"colors": COLORS, "hats": HATS, "outfits": OUTFITS,
-                    "glasses": GLASSES, "personalities": personalities},
+        "options": {"colors": COLORS, "ears": EARS, "wings": WINGS, "patterns": PATTERNS,
+                    "hats": HATS, "outfits": OUTFITS, "glasses": GLASSES, "personalities": personalities},
     })
 
 
