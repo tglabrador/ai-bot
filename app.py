@@ -554,12 +554,26 @@ def add_liked():
     with _lock:
         votes = load_votes()
         added = [sid for sid, v in votes.items() if v == "liked" and sid in ready]
+        # Every new skill brings its own new slime into the village.
+        slimes = load_slimes()
+        newcomers, no_room = [], []
+        for key, sk in SKILLS.items():
+            if sk["suggestion"] not in added or not sk.get("slime"):
+                continue
+            if len(slimes) >= MAX_SLIMES:
+                no_room.append(sk["slime"]["name"])
+                added.remove(sk["suggestion"])  # stays "liked", so Add can try again later
+                continue
+            slime = clean_slime({**sk["slime"], "skills": [key]})
+            slimes.append(slime)
+            newcomers.append(slime["name"])
+        save_slimes(slimes)
         for sid in added:
             votes[sid] = "added"
         VOTES_FILE.parent.mkdir(exist_ok=True)
         VOTES_FILE.write_text(json.dumps(votes, indent=2), encoding="utf-8")
     waiting = [sid for sid, v in votes.items() if v == "liked"]  # liked, but not built yet
-    return jsonify({"added": added, "waiting": waiting})
+    return jsonify({"added": added, "newcomers": newcomers, "no_room": no_room, "waiting": waiting})
 
 
 # ---------------------------------------------------------------------------

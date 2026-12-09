@@ -5,7 +5,8 @@ Each skill adds instructions to the slime's prompt and, optionally, tools:
 - "client_tools": tools this app runs itself; each has a handler below.
 
 A skill other than Researcher only appears once it's added from the skill-ideas
-inbox (its "suggestion" id is marked "added").
+inbox (its "suggestion" id is marked "added"). Every new skill comes with its own
+new slime ("slime" below), who moves into the village when the skill is added.
 """
 
 import json
@@ -44,6 +45,7 @@ SKILLS = {
     },
     "chief": {
         "label": "Chief", "icon": "👑", "suggestion": "chief",
+        "slime": {"name": "Boss Blob", "role": "Chief", "color": "midnight", "ears": "pointy", "wings": "none", "pattern": "none", "hat": "crown", "outfit": "cape", "glasses": "none", "personality": "royal"},
         "blurb": "Splits a big job into tasks and hands each to the right slime.",
         "prompt": (
             "You have the Chief skill: you lead the village. For a job with several parts, or one that "
@@ -62,6 +64,7 @@ SKILLS = {
     },
     "writer": {
         "label": "Writer", "icon": "✍️", "suggestion": "writer",
+        "slime": {"name": "Inky", "role": "Writer", "color": "sky", "ears": "pointy", "wings": "feather", "pattern": "none", "hat": "none", "outfit": "scarf", "glasses": "round", "personality": "chill"},
         "blurb": "Drafts and rewrites emails, posts, stories and scripts.",
         "prompt": (
             "You have the Writer skill: you draft and rewrite emails, social posts, stories, scripts and "
@@ -73,6 +76,7 @@ SKILLS = {
     },
     "memory": {
         "label": "Memory", "icon": "🧠", "suggestion": "memory",
+        "slime": {"name": "Remi", "role": "Memory keeper", "color": "ice", "ears": "antenna", "wings": "none", "pattern": "spots", "hat": "beanie", "outfit": "none", "glasses": "monocle", "personality": "nervous"},
         "blurb": "Remembers you between chats; its chats are saved.",
         "prompt": (
             "You have the Memory skill. When the user tells you something worth keeping about themselves, "
@@ -89,6 +93,7 @@ SKILLS = {
     },
     "coder": {
         "label": "Coder", "icon": "🧮", "suggestion": "coder",
+        "slime": {"name": "Byte", "role": "Coder", "color": "mint", "ears": "cat", "wings": "none", "pattern": "none", "hat": "none", "outfit": "hoodie", "glasses": "shades", "personality": "chill"},
         "blurb": "Runs Python in a sandbox for exact maths, charts and data.",
         "prompt": (
             "You have the Coder skill: you can run code in a sandbox. Use it for any real calculation, data "
@@ -101,6 +106,7 @@ SKILLS = {
     },
     "reader": {
         "label": "File Reader", "icon": "📎", "suggestion": "reader",
+        "slime": {"name": "Page", "role": "File reader", "color": "tangerine", "ears": "round", "wings": "none", "pattern": "belly", "hat": "none", "outfit": "bowtie", "glasses": "round", "personality": "professor"},
         "blurb": "Reads PDFs, pictures and text files you attach in the chat.",
         "prompt": (
             "You have the File Reader skill: the user can attach PDFs, pictures and text files, which "
@@ -110,6 +116,7 @@ SKILLS = {
     },
     "shorts": {
         "label": "Video Maker", "icon": "🎬", "suggestion": "shorts",
+        "slime": {"name": "Reel", "role": "Video maker", "color": "cherry", "ears": "horns", "wings": "bat", "pattern": "patch", "hat": "beanie", "outfit": "scarf", "glasses": "shades", "personality": "cheerful"},
         "blurb": "Writes YouTube Short scripts and sends them to the shorts creator.",
         "prompt": (
             "You have the Video Maker skill: you plan ~40-second vertical YouTube Shorts. Work out the topic "

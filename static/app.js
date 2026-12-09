@@ -517,11 +517,15 @@ async function addLiked() {
   renderChat();
   await loadInbox();
   btn.disabled = false;
+  for (const name of res.newcomers) {
+    const s = slimes.find((x) => x.name === name);
+    if (s) showBubble(s.id, "Hi! I'm new here ✨", 3500);
+  }
   const names = res.added.map((sid) => suggestions.find((x) => x.id === sid)?.title || sid);
   $("#inbox-note").hidden = false;
-  $("#inbox-note").textContent = (names.length
-    ? `Added: ${names.join(", ")}. Give them to a slime with its Edit button.`
-    : "Nothing new to add.")
+  $("#inbox-note").textContent = (names.length ? `Added: ${names.join(", ")}.` : "Nothing new to add.")
+    + (res.newcomers.length ? ` New in the village: ${res.newcomers.join(", ")}!` : "")
+    + (res.no_room.length ? ` No room for ${res.no_room.join(", ")}: the village is full, so delete a slime first.` : "")
     + (res.waiting.length ? ` Still being built: ${res.waiting.length}. Ask Claude to build them.` : "");
 }
 
