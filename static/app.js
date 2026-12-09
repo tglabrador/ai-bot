@@ -11,9 +11,9 @@ const chats = {};        // slime id -> [{role, content, pending?, error?}]
 const busy = new Set();  // slimes currently answering
 const els = {};          // slime id -> element in the room
 const desks = {};        // slime id -> {desk, chair} elements
-// Slimes sitting at their desks (remembered across reloads).
-const seated = new Set(JSON.parse(localStorage.getItem("seated") || "[]"));
-const saveSeated = () => localStorage.setItem("seated", JSON.stringify([...seated]));
+// Slimes sitting at their desks: the one you're chatting with, and any still answering.
+const seated = new Set();
+localStorage.removeItem("seated");  // seats used to be remembered; not any more
 let selectedId = null;
 
 const draw = (s) => slimeSVG(s, OPTIONS.colors);
@@ -102,12 +102,12 @@ function renderDesk(s, i) {
     desk.className = "desk";
     desk.innerHTML = deskSVG() + `<div class="desk-sign"><b></b><span></span></div>`;
     for (const part of [chair, desk]) {
-      part.addEventListener("click", () => toggleSeat(s.id));
+      part.addEventListener("click", () => selectSlime(s.id));
       $("#floor").appendChild(part);
     }
     desk.tabIndex = 0;
     desk.setAttribute("role", "button");
-    desk.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSeat(s.id); } });
+    desk.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectSlime(s.id); } });
     d = desks[s.id] = { desk, chair };
   }
   const spot = deskSpot(i);
@@ -115,7 +115,7 @@ function renderDesk(s, i) {
   place(d.desk, spot.x, spot.y, true, 2);
   d.desk.querySelector("b").textContent = s.role || "Villager";
   d.desk.querySelector("span").textContent = s.name;
-  d.desk.title = seated.has(s.id) ? `${s.name}'s desk: click to take a break` : `${s.name}'s desk: click to send them to work`;
+  d.desk.title = `${s.name}'s desk: click to chat`;
   d.desk.setAttribute("aria-label", d.desk.title);
   d.desk.classList.toggle("selected", s.id === selectedId);
   d.desk.classList.toggle("in-use", seated.has(s.id));
@@ -154,11 +154,13 @@ function standUp(id) {
   el._next = Date.now() + 2500;
 }
 
-function toggleSeat(id) {
-  if (busy.has(id)) return;              // working: stay at the desk
-  if (seated.has(id)) { standUp(id); showBubble(id, "Break time! ☕", 1800); }
-  else { sitAt(id); showBubble(id, "To work! 💼", 1800); }
-  saveSeated();
+// Seat whoever should be at work, and let everyone else get up.
+function syncSeats() {
+  for (const s of slimes) {
+    const atWork = s.id === selectedId || busy.has(s.id);
+    if (atWork && !seated.has(s.id)) sitAt(s.id);
+    else if (!atWork && seated.has(s.id)) standUp(s.id);
+  }
   renderRoom();
 }
 
@@ -188,12 +190,19 @@ function showBubble(id, text, ms) {
 // ---------------------------------------------------------------- chat
 
 function selectSlime(id) {
+  if (!$("#creator").hidden) return;
   selectedId = id;
-  renderRoom();
+  syncSeats();
   renderChat();
   const s = bySlimeId(id);
   if (s && !busy.has(id)) showBubble(id, "Hi! 👋", 1500);
   $("#chat-input").focus();
+}
+
+function closeChat() {
+  selectedId = null;
+  syncSeats();
+  renderChat();
 }
 
 function renderChat() {
@@ -369,8 +378,7 @@ async function sendMessage(e) {
     .map(({ role, content, attachments }) => (attachments ? { role, content, attachments } : { role, content }));
 
   busy.add(id);
-  if (!seated.has(id)) { sitAt(id); saveSeated(); }
-  renderRoom();
+  syncSeats();
   els[id]?.classList.add("thinking");
   showBubble(id, "thinking…");
   renderChat();
@@ -414,7 +422,7 @@ async function sendMessage(e) {
   }
   busy.delete(id);
   els[id]?.classList.remove("thinking");
-  renderRoom();
+  syncSeats();   // gets up if you've moved on to another slime
   if (hasSkill(s, "memory")) saveChat(id);
   if (selectedId === id) { renderChat(); $("#chat-input").focus(); }
 }
@@ -640,6 +648,7 @@ $("#inbox-close").addEventListener("click", () => { $("#inbox").hidden = true; }
 
 $("#new-slime").addEventListener("click", () => openCreator());
 $("#edit-slime").addEventListener("click", () => openCreator(selectedId));
+$("#close-chat").addEventListener("click", closeChat);
 $("#randomize").addEventListener("click", () => {
   const keep = { name: draft.name, role: draft.role };
   draft = { ...draft, ...randomSlime(), skills: draft.skills, ...(editingId ? keep : {}) };
@@ -652,7 +661,8 @@ $("#creator").addEventListener("click", (e) => { if (e.target.id === "creator") 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("#creator").hidden) closeCreator();
-  else $("#inbox").hidden = true;
+  else if (!$("#inbox").hidden) $("#inbox").hidden = true;
+  else if (selectedId) closeChat();
 });
 
 $("#chat-form").addEventListener("submit", sendMessage);

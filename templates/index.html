@@ -35,7 +35,7 @@
         <div class="water-cooler" aria-hidden="true"><span class="jug"></span><span class="base"></span></div>
         <p id="empty-room" class="empty-room" hidden>The office is empty. Hire a slime!</p>
       </div>
-      <p class="room-hint">Click a slime to chat · click a desk to send its slime to work</p>
+      <p class="room-hint">Click a slime or its desk to chat · it sits at its desk while you talk</p>
     </section>
 
     <!-- Chat with the selected slime -->
@@ -53,6 +53,7 @@
             <div class="chat-skills" id="chat-skills"></div>
           </div>
           <button class="btn btn-ghost" id="edit-slime">Edit</button>
+          <button class="btn btn-ghost" id="close-chat" title="Close chat (Esc)" aria-label="Close chat">✕</button>
         </div>
         <div class="chat-log" id="chat-log"></div>
         <div class="chat-files" id="chat-files" hidden></div>
