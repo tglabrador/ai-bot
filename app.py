@@ -28,6 +28,18 @@ load_dotenv()  # reads ANTHROPIC_API_KEY from .env if present
 app = Flask(__name__)
 app.json.sort_keys = False  # keep options in the order written below
 client = anthropic.Anthropic()
+ENV_FILE = Path(__file__).parent / ".env"
+_env_seen = ENV_FILE.stat().st_mtime if ENV_FILE.exists() else None
+
+
+def refresh_client():
+    """Pick up a key added to (or changed in) .env without restarting the app."""
+    global client, _env_seen
+    seen = ENV_FILE.stat().st_mtime if ENV_FILE.exists() else None
+    if seen != _env_seen:
+        _env_seen = seen
+        load_dotenv(ENV_FILE, override=True)
+        client = anthropic.Anthropic()
 
 MODEL = "claude-opus-5-5"
 DATA_FILE = Path(__file__).parent / "data" / "village.json"
@@ -468,6 +480,8 @@ def chat(slime_id):
     if not messages or messages[-1]["role"] != "user":
         return Response("Send a message first.", status=400)
 
+    refresh_client()
+
     def generate():
         sources, files = {}, []
         try:
@@ -479,7 +493,7 @@ def chat(slime_id):
                 yield control({"files": files})
         except (anthropic.AuthenticationError, TypeError):
             # TypeError = no key set at all; AuthenticationError = key is wrong.
-            yield "[Error] No valid API key. Put ANTHROPIC_API_KEY in the .env file and restart."
+            yield "[Error] No valid API key. Paste your key after ANTHROPIC_API_KEY= in the .env file in the Slime Village folder, save it, and send your message again."
         except anthropic.RateLimitError:
             yield "[Error] Too many requests right now. Wait a moment and try again."
         except anthropic.APIStatusError as e:
