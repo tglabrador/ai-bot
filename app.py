@@ -5,9 +5,11 @@ Run:  python app.py   then open http://localhost:5000
 
 import base64
 import json
+import os
 import re
 import threading
 import uuid
+from types import SimpleNamespace
 from pathlib import Path
 
 import anthropic
@@ -15,6 +17,7 @@ from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
 import campaigns
+import local_ai
 import video_tools
 from skills import HANDLERS as SKILL_HANDLERS, MAX_CHAIN, NEXT_STEP, PASS_TOOL, SKILLS, load_memories, memory_file
 
@@ -41,7 +44,27 @@ def refresh_client():
         load_dotenv(ENV_FILE, override=True)
         client = anthropic.Anthropic()
 
-MODEL = "claude-opus-5-5"
+# Each slime uses the cheapest Claude model its skills allow (see "tier" in skills.py).
+MODELS = {"haiku": ("claude-haiku-5-5", "Claude Haiku 5.5"),
+          "sonnet": ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+          "opus": ("claude-opus-5-5", "Claude Opus 5.5")}
+TIER_ORDER = ["haiku", "sonnet", "opus"]
+MAX_HISTORY = 40   # messages sent per chat; older ones in a long topic are left out
+SETTINGS_FILE = Path(__file__).parent / "data" / "settings.json"
+AI_MODES = ("auto", "claude", "local")   # auto = Claude, with the free local AI as backup
+ENGINE = threading.local()               # which AI this request is using: "claude" or "local"
+
+
+def model_for(skills):
+    tier = max((SKILLS[k].get("tier", "sonnet") for k in skills), key=TIER_ORDER.index, default="haiku")
+    if tier == "haiku" and any(SKILLS[k].get("tools") for k in skills):
+        tier = "sonnet"   # Claude's web search and code running need Sonnet or Opus
+    return MODELS[tier]
+
+
+def load_settings():
+    data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}
+    return {"ai": data.get("ai") if data.get("ai") in AI_MODES else "auto"}
 DATA_FILE = Path(__file__).parent / "data" / "village.json"
 _lock = threading.Lock()
 
@@ -479,29 +502,82 @@ def chat(slime_id):
         messages.append({"role": m["role"], "content": content})
     if not messages or messages[-1]["role"] != "user":
         return Response("Send a message first.", status=400)
+    messages = messages[-MAX_HISTORY:]
+    while messages and messages[0]["role"] != "user":
+        messages.pop(0)
 
     refresh_client()
 
+    mode = load_settings()["ai"]
+
+    def run(engine, sources, files, sent):
+        ENGINE.name = engine
+        label = (f"Free local AI ({local_ai.LOCAL_MODEL})" if engine == "local"
+                 else model_for(active_skills(slime))[1])
+        yield control({"engine": label})
+        for kind, value in run_slime(slime, messages, sources, files):
+            if kind == "text":
+                sent.append(value)
+                yield value
+            else:
+                yield control(value if kind == "event" else {"status": value})
+
     def generate():
-        sources, files = {}, []
-        try:
-            for kind, value in run_slime(slime, messages, sources, files):
-                yield value if kind == "text" else control(value if kind == "event" else {"status": value})
-            if sources:
-                yield control({"sources": [{"url": u, "title": t} for u, t in list(sources.items())[:8]]})
-            if files:
-                yield control({"files": files})
-        except (anthropic.AuthenticationError, TypeError):
-            # TypeError = no key set at all; AuthenticationError = key is wrong.
-            yield "[Error] No valid API key. Paste your key after ANTHROPIC_API_KEY= in the .env file in the Slime Village folder, save it, and send your message again."
-        except anthropic.RateLimitError:
-            yield "[Error] Too many requests right now. Wait a moment and try again."
-        except anthropic.APIStatusError as e:
-            yield f"[Error] The API returned {e.status_code}: {e.message}"
-        except anthropic.APIConnectionError:
-            yield "[Error] Could not reach the API. Check your internet connection."
+        sources, files, sent = {}, [], []
+        claude_problem = None
+        if mode != "local":
+            try:
+                yield from run("claude", sources, files, sent)
+            except (anthropic.AuthenticationError, TypeError):
+                # TypeError = no key set at all; AuthenticationError = key is wrong.
+                claude_problem = ("No valid API key. Paste your key after ANTHROPIC_API_KEY= in the .env file "
+                                  "in the Slime Village folder, save it, and send your message again.")
+            except anthropic.RateLimitError:
+                claude_problem = "Claude is getting too many requests right now. Wait a moment and try again."
+            except anthropic.APIStatusError as e:
+                claude_problem = (f"Claude's account is out of credits: {e.message}" if "credit" in str(e.message).lower()
+                                  else f"The Claude API returned {e.status_code}: {e.message}")
+            except anthropic.APIConnectionError:
+                claude_problem = "Could not reach Claude. Check your internet connection."
+        if mode == "local" or (claude_problem and mode == "auto" and not sent):
+            local = local_ai.status()
+            if local["ready"]:
+                if claude_problem:
+                    yield control({"status": "Claude isn't available, so the free local AI is answering"})
+                try:
+                    yield from run("local", sources, files, sent)
+                    claude_problem = None
+                except local_ai.LocalError as e:
+                    claude_problem = f"The free local AI had a problem: {e}"
+            else:
+                hint = ("The free local AI isn't running. Start Ollama (it's in the Start menu) and make sure "
+                        f"the {local_ai.LOCAL_MODEL} model is downloaded.")
+                claude_problem = f"{claude_problem} {hint}" if claude_problem else hint
+        if claude_problem:
+            yield "\n\n[Error] " + claude_problem if sent else "[Error] " + claude_problem
+            return
+        if sources:
+            yield control({"sources": [{"url": u, "title": t} for u, t in list(sources.items())[:8]]})
+        if files:
+            yield control({"files": files})
 
     return Response(generate(), mimetype="text/plain; charset=utf-8")
+
+
+@app.get("/api/ai")
+def ai_status():
+    return jsonify({**load_settings(), "local": local_ai.status(),
+                    "claude_key": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())})
+
+
+@app.put("/api/ai")
+def set_ai():
+    mode = (request.get_json(force=True) or {}).get("ai")
+    if mode not in AI_MODES:
+        return jsonify({"error": "Unknown mode."}), 400
+    SETTINGS_FILE.parent.mkdir(exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps({"ai": mode}, indent=2), encoding="utf-8")
+    return ai_status()
 
 
 def run_slime(slime, messages, sources, files, chain=None, relay=True):
@@ -522,6 +598,12 @@ def run_slime(slime, messages, sources, files, chain=None, relay=True):
         client_tools.append(PASS_TOOL)
     effort = "medium" if any(SKILLS[k].get("effort") == "medium" for k in skills) else "low"
     system = system_prompt(slime, chain, relay or top)
+    if getattr(ENGINE, "name", "claude") == "local":
+        return (yield from run_local(slime, messages, sources, files, chain, system, client_tools))
+    model = model_for(skills)[0]
+    # Haiku has no server-side refusal fallback; the others retry on a fallback model if Claude declines.
+    fallback = {} if model == MODELS["haiku"][0] else {"betas": ["server-side-fallback-2026-07-01"],
+                                                        "fallbacks": "default"}
     convo = list(messages)
     container = None
     wrote_text = False
@@ -534,14 +616,15 @@ def run_slime(slime, messages, sources, files, chain=None, relay=True):
             extra["container"] = container
         new_round = True
         with client.beta.messages.stream(
-            model=MODEL,
+            model=model,
             max_tokens=64000,
-            system=system,
+            # Prompt caching: the slime's instructions, then the chat so far, are reused at a
+            # fraction of the price on the next message (and the next tool round).
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            cache_control={"type": "ephemeral"},
             messages=convo,
             output_config={"effort": effort},
-            # If Claude declines for safety reasons, retry on a fallback model.
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
+            **fallback,
             **extra,
         ) as stream:
             for event in stream:
@@ -588,7 +671,60 @@ def run_slime(slime, messages, sources, files, chain=None, relay=True):
     yield "text", "\n\n(I had to stop there, that job took too many steps.)"
 
 
-def run_helper(slime, helper, task, sources, files, chain, relay):
+LOCAL_NOTE = (
+    "\n\nRight now you are running on the free backup AI on the user's own computer, not on Claude. "
+    "In this mode you can't search the web, open web pages, run code or read attached files, even if "
+    "your skills above mention it: if the user needs that, say so in one line and suggest trying again "
+    "when Claude is available. Use your other tools normally. Answer directly: no planning or thinking out "
+    "loud, no repeating yourself. Keep it to a few sentences unless the user asks for more."
+)
+
+
+def plain_text(content):
+    if isinstance(content, str):
+        return content
+    parts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+    if any(isinstance(b, dict) and b.get("type") in ("image", "document") for b in content):
+        parts.insert(0, "[The user attached a file, which the backup AI can't read.]")
+    return "\n".join(parts)
+
+
+def run_local(slime, messages, sources, files, chain, system, client_tools):
+    """The same turn as run_slime, on the free local AI (Ollama) with the slime's own tools."""
+    tools = [local_ai.ollama_tool(t) for t in client_tools]
+    convo = [{"role": m["role"], "content": plain_text(m["content"])} for m in messages]
+    wrote = False
+    for _ in range(8):  # safety cap on tool rounds
+        stream = local_ai.chat_stream(system + LOCAL_NOTE, convo, tools)
+        first = True
+        try:
+            while True:
+                piece = next(stream)
+                if first and wrote:
+                    yield "text", "\n\n"
+                first, wrote = False, True
+                yield "text", piece
+        except StopIteration as done:
+            text, calls = done.value
+        if not calls:
+            return
+        convo.append({"role": "assistant", "content": text, "tool_calls": calls})
+        for i, call in enumerate(calls):
+            fn = call.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {}
+            block = SimpleNamespace(name=fn.get("name", ""), input=args if isinstance(args, dict) else {},
+                                    id=f"local{i}")
+            result = yield from run_client_tool(slime, block, sources, files, chain)
+            convo.append({"role": "tool", "content": str(result)[:8000], "tool_name": block.name})
+    yield "text", "\n\n(I had to stop there, that job took too many steps.)"
+
+
+
     """Let another slime do a task; its progress and hand-offs show live. Returns its answer."""
     yield "event", {"handoff": {"from": slime["name"], "to": helper["name"]}}
     answer = []
@@ -875,6 +1011,7 @@ def clean_messages(msgs):
              **({"sources": m["sources"][:8]} if isinstance(m.get("sources"), list) else {}),
              **({"files": m["files"][:10]} if isinstance(m.get("files"), list) else {}),
              **({"relay": [str(n)[:30] for n in m["relay"][:12]]} if isinstance(m.get("relay"), list) else {}),
+             **({"engine": str(m["engine"])[:60]} if m.get("engine") else {}),
              **({"attached": [str(n)[:100] for n in m["attached"][:5]]} if isinstance(m.get("attached"), list) else {})}
             for m in msgs[-200:] if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
 

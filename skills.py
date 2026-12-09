@@ -3,6 +3,8 @@
 Each skill adds instructions to the slime's prompt and, optionally, tools:
 - "tools": tools that run on Anthropic's servers (web search, code running).
 - "client_tools": tools this app runs itself; each has a handler below.
+- "tier": which Claude model the skill needs (haiku = cheapest and fastest, sonnet, opus =
+  strongest). A slime uses the strongest tier among its skills; no skills = haiku.
 
 A skill other than Researcher only appears once it's added from the skill-ideas
 inbox (its "suggestion" id is marked "added"). Every new skill comes with its own
@@ -27,7 +29,7 @@ def tool(name, description, properties, required):
 
 SKILLS = {
     "researcher": {
-        "label": "Researcher", "icon": "🔍", "suggestion": None,
+        "label": "Researcher", "tier": "sonnet", "icon": "🔍", "suggestion": None,
         "blurb": "Searches the web and reads pages, then answers with sources.",
         "prompt": (
             "You have the Researcher skill: you can search the web and read web pages. "
@@ -44,7 +46,7 @@ SKILLS = {
         "effort": "medium",
     },
     "chief": {
-        "label": "Chief", "icon": "👑", "suggestion": "chief",
+        "label": "Chief", "tier": "opus", "icon": "👑", "suggestion": "chief",
         "slime": {"name": "Boss Blob", "role": "Chief", "color": "midnight", "ears": "pointy", "wings": "none", "pattern": "none", "hat": "crown", "outfit": "cape", "glasses": "none", "personality": "royal"},
         "blurb": "Splits a big job into tasks and hands each to the right slime.",
         "prompt": (
@@ -67,7 +69,7 @@ SKILLS = {
         "effort": "medium",
     },
     "writer": {
-        "label": "Writer", "icon": "✍️", "suggestion": "writer",
+        "label": "Writer", "tier": "sonnet", "icon": "✍️", "suggestion": "writer",
         "slime": {"name": "Inky", "role": "Writer", "color": "sky", "ears": "pointy", "wings": "feather", "pattern": "none", "hat": "none", "outfit": "scarf", "glasses": "round", "personality": "chill"},
         "blurb": "Drafts and rewrites emails, posts, stories and scripts.",
         "prompt": (
@@ -79,7 +81,7 @@ SKILLS = {
         ),
     },
     "memory": {
-        "label": "Memory", "icon": "🧠", "suggestion": "memory",
+        "label": "Memory", "tier": "haiku", "icon": "🧠", "suggestion": "memory",
         "slime": {"name": "Remi", "role": "Memory keeper", "color": "ice", "ears": "antenna", "wings": "none", "pattern": "spots", "hat": "beanie", "outfit": "none", "glasses": "monocle", "personality": "nervous"},
         "blurb": "Remembers you between chats; its chats are saved.",
         "prompt": (
@@ -96,7 +98,7 @@ SKILLS = {
         ],
     },
     "coder": {
-        "label": "Coder", "icon": "🧮", "suggestion": "coder",
+        "label": "Coder", "tier": "opus", "icon": "🧮", "suggestion": "coder",
         "slime": {"name": "Byte", "role": "Coder", "color": "mint", "ears": "cat", "wings": "none", "pattern": "none", "hat": "none", "outfit": "hoodie", "glasses": "shades", "personality": "chill"},
         "blurb": "Runs Python in a sandbox for exact maths, charts and data.",
         "prompt": (
@@ -109,7 +111,7 @@ SKILLS = {
         "effort": "medium",
     },
     "reader": {
-        "label": "File Reader", "icon": "📎", "suggestion": "reader",
+        "label": "File Reader", "tier": "sonnet", "icon": "📎", "suggestion": "reader",
         "slime": {"name": "Page", "role": "File reader", "color": "tangerine", "ears": "round", "wings": "none", "pattern": "belly", "hat": "none", "outfit": "bowtie", "glasses": "round", "personality": "professor"},
         "blurb": "Reads PDFs, pictures and text files you attach in the chat.",
         "prompt": (
@@ -119,7 +121,7 @@ SKILLS = {
         ),
     },
     "shorts": {
-        "label": "Video Maker", "icon": "🎬", "suggestion": "shorts",
+        "label": "Video Maker", "tier": "sonnet", "icon": "🎬", "suggestion": "shorts",
         "slime": {"name": "Reel", "role": "Video maker", "color": "cherry", "ears": "horns", "wings": "bat", "pattern": "patch", "hat": "beanie", "outfit": "scarf", "glasses": "shades", "personality": "cheerful"},
         "blurb": "Writes YouTube Short scripts and sends them to the shorts creator.",
         "prompt": (
@@ -138,7 +140,7 @@ SKILLS = {
             ["title", "script_markdown"])],
     },
     "trends": {
-        "label": "Trend Scout", "icon": "📈", "suggestion": "trends",
+        "label": "Trend Scout", "tier": "sonnet", "icon": "📈", "suggestion": "trends",
         "slime": {"name": "Scout", "role": "Trend scout", "color": "lemon", "ears": "none", "wings": "none", "pattern": "none", "hat": "pirate", "outfit": "scarf", "glasses": "monocle", "personality": "pirate"},
         "blurb": "Finds what's trending on TikTok, YouTube Shorts and Facebook Reels.",
         "prompt": (
@@ -156,7 +158,7 @@ SKILLS = {
         "effort": "medium",
     },
     "captions": {
-        "label": "Caption Pro", "icon": "#️⃣", "suggestion": "captions",
+        "label": "Caption Pro", "tier": "sonnet", "icon": "#️⃣", "suggestion": "captions",
         "slime": {"name": "Hashy", "role": "Caption writer", "color": "lime", "ears": "cat", "wings": "none", "pattern": "none", "hat": "none", "outfit": "tie", "glasses": "round", "personality": "cheerful"},
         "blurb": "Writes platform-ready titles, captions and hashtags for each platform.",
         "prompt": (
@@ -173,7 +175,7 @@ SKILLS = {
         "tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3}],
     },
     "covers": {
-        "label": "Cover Designer", "icon": "🖼️", "suggestion": "covers",
+        "label": "Cover Designer", "tier": "sonnet", "icon": "🖼️", "suggestion": "covers",
         "slime": {"name": "Pixel", "role": "Cover designer", "color": "slate", "ears": "pointy", "wings": "angel", "pattern": "none", "hat": "flower", "outfit": "cape", "glasses": "shades", "personality": "royal"},
         "blurb": "Designs 1080×1920 cover images and thumbnails for your videos.",
         "prompt": (
@@ -190,7 +192,7 @@ SKILLS = {
         "effort": "medium",
     },
     "editor": {
-        "label": "Video Editor", "icon": "✂️", "suggestion": "editor",
+        "label": "Video Editor", "tier": "haiku", "icon": "✂️", "suggestion": "editor",
         "slime": {"name": "Snip", "role": "Video editor", "color": "mint", "ears": "antenna", "wings": "none", "pattern": "stripes", "hat": "beanie", "outfit": "hoodie", "glasses": "visor", "personality": "chill"},
         "blurb": "Trims, speeds up, joins and adds music to videos on your computer.",
         "prompt": (
@@ -235,7 +237,7 @@ SKILLS = {
         ],
     },
     "campaigns": {
-        "label": "Campaign Hunter", "icon": "💰", "suggestion": "campaigns",
+        "label": "Campaign Hunter", "tier": "haiku", "icon": "💰", "suggestion": "campaigns",
         "slime": {"name": "Goldie", "role": "Campaign hunter", "color": "bubblegum", "ears": "round", "wings": "none", "pattern": "spots", "hat": "leaf", "outfit": "scarf", "glasses": "monocle", "personality": "cheerful"},
         "blurb": "Finds paid clipping and UGC campaigns on Content Rewards and ranks them for you.",
         "prompt": (
@@ -271,7 +273,7 @@ SKILLS = {
         ],
     },
     "uploader": {
-        "label": "Uploader", "icon": "📤", "suggestion": "uploader",
+        "label": "Uploader", "tier": "sonnet", "icon": "📤", "suggestion": "uploader",
         "slime": {"name": "Posty", "role": "Uploader", "color": "sky", "ears": "round", "wings": "feather", "pattern": "belly", "hat": "tophat", "outfit": "tie", "glasses": "none", "personality": "cheerful"},
         "blurb": "Checks videos for TikTok, Shorts and Reels and packs ready-to-post upload kits.",
         "prompt": (

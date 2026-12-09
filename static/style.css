@@ -254,6 +254,7 @@ body {
 .topic:hover .topic-tools, .topic.active .topic-tools { display: flex; }
 .topic-tools button { font: inherit; font-size: 12px; background: none; border: 0; padding: 3px; cursor: pointer; opacity: .7; }
 .topic-tools button:hover { opacity: 1; }
+.topic-rename { flex: 1; min-width: 0; margin: 4px; padding: 6px 8px; font: inherit; font-size: 13px; border: 2px solid var(--accent); border-radius: 8px; }
 .chat-topic { font-size: 12px; font-weight: 700; color: var(--accent-dark); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* recent chats dock */
@@ -383,6 +384,13 @@ legend { font-weight: 800; font-size: 14px; margin-bottom: 7px; padding: 0; }
 .msg-file { display: block; margin-top: 8px; color: var(--accent-dark); font-weight: 700; font-size: 13.5px; text-decoration: none; white-space: normal; }
 .msg-file img { display: block; max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
 
+.msg-engine { margin-top: 6px; font-size: 11px; font-weight: 700; color: var(--muted); white-space: normal; }
+.msg-engine.local { color: #2f7d4f; }
+.ai-pick { display: flex; flex-direction: row; align-items: center; margin: 0; gap: 6px; padding: 4px 8px; border-radius: 10px; background: #f3eff9; font-size: 13px; font-weight: 700; }
+.ai-pick select { border: 0; background: none; font: inherit; color: var(--ink); cursor: pointer; padding: 2px; width: auto; }
+.ai-dot { width: 9px; height: 9px; border-radius: 50%; background: #bbb; flex-shrink: 0; }
+.ai-dot.ok { background: #3cb371; }
+.ai-dot.bad { background: #e0a030; }
 .msg-relay { margin-top: 7px; font-size: 12px; font-weight: 800; color: var(--accent-dark); white-space: normal; }
 .flying-paper { position: fixed; z-index: 60; font-size: 22px; pointer-events: none; filter: drop-shadow(0 3px 3px rgba(0,0,0,.35)); }
 .msg-video { margin-top: 8px; }

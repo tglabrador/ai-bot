@@ -28,8 +28,24 @@ async function loadVillage() {
   OFFICE = data;
 }
 
+// ---- which AI answers: Claude, with the free local AI as backup
+async function loadAI(change) {
+  const res = await fetch("/api/ai", change ? { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ai: change }) } : {});
+  const ai = await res.json();
+  $("#ai-mode").value = ai.ai;
+  const dot = $("#ai-dot");
+  const localOk = ai.local.ready;
+  const ok = ai.ai === "local" ? localOk : ai.ai === "claude" ? ai.claude_key : ai.claude_key || localOk;
+  dot.className = "ai-dot " + (ok ? "ok" : "bad");
+  dot.title = [
+    ai.claude_key ? "Claude: key found" : "Claude: no key in .env",
+    localOk ? `Free local AI: ready (${ai.local.model})` : ai.local.running ? `Free local AI: Ollama is running but ${ai.local.model} isn't downloaded` : "Free local AI: Ollama isn't running",
+  ].join("\n");
+}
+
 async function init() {
   await loadVillage();
+  loadAI();
   try { Object.assign(topics, await (await fetch("/api/chats")).json()); } catch { /* no saved chats */ }
   renderDock();
   buildCreatorOptions();
@@ -457,7 +473,7 @@ async function saveRoom(e) {
 }
 
 async function deleteRoom() {
-  if (!roomDraft?.id || !confirm(`Delete the room "${roomDraft.name}"?`)) return;
+  if (!roomDraft?.id || !armed($("#room-delete"), "Click again to delete")) return;
   const res = await fetch(`/api/rooms/${roomDraft.id}`, { method: "DELETE" });
   const data = await res.json();
   if (!res.ok) { $("#room-error").textContent = data.error; $("#room-error").hidden = false; return; }
@@ -525,9 +541,26 @@ function renderTopics(s) {
     row.querySelector(".topic-tools").addEventListener("click", (e) => {
       const act = e.target.closest("[data-act]")?.dataset.act;
       if (act === "rename") {
-        const name = prompt("Name this topic:", topic.title);
-        if (name?.trim()) { topic.title = name.trim().slice(0, 60); renderChat(); saveChat(s.id); }
-      } else if (act === "delete" && confirm(`Delete the topic "${topic.title}"? Its messages will be gone.`)) {
+        // type the new name right in the list: Enter saves, Esc cancels
+        const input = document.createElement("input");
+        input.className = "topic-rename";
+        input.value = topic.title;
+        input.maxLength = 60;
+        row.querySelector(".topic-open").replaceWith(input);
+        input.focus(); input.select();
+        let done = false;
+        const finish = (save) => {
+          if (done) return;
+          done = true;
+          if (save && input.value.trim()) { topic.title = input.value.trim(); saveChat(s.id); }
+          renderChat();
+        };
+        input.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
+          if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+        });
+        input.addEventListener("blur", () => finish(true));
+      } else if (act === "delete" && armed(e.target.closest("[data-act]"), "Delete?")) {
         t.topics = t.topics.filter((x) => x.id !== topic.id);
         if (t.current === topic.id) t.current = null;
         renderChat(); saveChat(s.id);
@@ -651,6 +684,12 @@ function msgElement(m) {
     st.textContent = "🔍 " + m.status;
     div.appendChild(st);
   }
+  if (m.engine && m.role === "assistant" && !m.pending && !m.error) {
+    const e = document.createElement("div");
+    e.className = "msg-engine" + (m.engine.startsWith("Free local") ? " local" : "");
+    e.textContent = (m.engine.startsWith("Free local") ? "🏠 " : "🧠 ") + m.engine;
+    div.appendChild(e);
+  }
   if (m.relay?.length > 1) {
     const r = document.createElement("div");
     r.className = "msg-relay";
@@ -750,7 +789,7 @@ function saveChat(id) {
     topics: t.topics.map(({ id: tid, title, updated, messages }) => ({
       id: tid, title, updated,
       messages: messages.filter((m) => !m.pending && !m.error)
-        .map(({ role, content, sources, files, attached, relay }) => ({ role, content, sources, files, attached, relay })),
+        .map(({ role, content, sources, files, attached, relay, engine }) => ({ role, content, sources, files, attached, relay, engine })),
     })),
   };
   fetch(`/api/chats/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -804,6 +843,7 @@ function parseReply(raw, reply) {
       if (note.status) reply.status = note.status;
       if (note.sources) reply.sources = note.sources;
       if (note.files) reply.files = note.files;
+      if (note.engine) reply.engine = note.engine;
       if (note.handoff || note.returned) events.push(note);
     } catch { /* ignore a bad note */ }
     i = end + 1;
@@ -1024,9 +1064,21 @@ async function saveSlime(e) {
   showBubble(data.id, editingId ? "Looking good!" : "Hello, world! ✨", 2500);
 }
 
+// Ask "are you sure?" on the button itself: the first click arms it, a second click within
+// 4 seconds goes ahead. (Works everywhere, unlike confirm() pop-ups.)
+function armed(btn, question) {
+  if (btn.dataset.armed === "1") { btn.dataset.armed = ""; btn.textContent = btn.dataset.label; return true; }
+  btn.dataset.label = btn.textContent;
+  btn.dataset.armed = "1";
+  btn.textContent = question;
+  clearTimeout(btn._disarm);
+  btn._disarm = setTimeout(() => { btn.dataset.armed = ""; btn.textContent = btn.dataset.label; }, 4000);
+  return false;
+}
+
 async function deleteSlime() {
   const s = bySlimeId(editingId);
-  if (!s || !confirm(`Say goodbye to ${s.name}? Their chat will be lost.`)) return;
+  if (!s || !armed($("#delete-slime"), `Yes, say goodbye to ${s.name}`)) return;
   await fetch(`/api/slimes/${s.id}`, { method: "DELETE" });
   slimes = slimes.filter((x) => x.id !== s.id);
   delete topics[s.id];
@@ -1241,6 +1293,7 @@ $("#new-slime").addEventListener("click", () => openCreator());
 $("#edit-slime").addEventListener("click", () => openCreator(selectedId));
 $("#close-chat").addEventListener("click", closeChat);
 $("#render-btn").addEventListener("click", openRenderPanel);
+$("#ai-mode").addEventListener("change", (e) => loadAI(e.target.value));
 $("#new-topic").addEventListener("click", () => { if (selectedId) { newTopic(selectedId); renderChat(); $("#chat-input").focus(); } });
 $("#topics-btn").addEventListener("click", () => $("#chat-panel").classList.toggle("hide-topics"));
 $("#awake-btn").addEventListener("click", () => { const s = bySlimeId(selectedId); if (s) setAwake(s.id, !s.awake); });

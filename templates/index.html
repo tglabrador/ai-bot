@@ -13,6 +13,14 @@
     <div class="brand"><span class="brand-dot"></span>Slime Village</div>
     <div class="topbar-right">
       <span id="count" class="count"></span>
+      <label class="ai-pick" title="Which AI the slimes use">
+        <span class="ai-dot" id="ai-dot"></span>
+        <select id="ai-mode" aria-label="Which AI the slimes use">
+          <option value="auto">🧠 Claude, free backup</option>
+          <option value="claude">🧠 Claude only</option>
+          <option value="local">🏠 Free local AI only</option>
+        </select>
+      </label>
       <button id="inbox-btn" class="icon-btn" aria-label="Skill suggestions" title="Skill suggestions">
         ✉️<span id="inbox-badge" class="badge" hidden></span>
       </button>
