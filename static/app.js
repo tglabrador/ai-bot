@@ -32,7 +32,7 @@ async function init() {
   buildCreatorOptions();
   renderRoom();
   loadInbox();
-  setInterval(wander, 1200);
+  requestAnimationFrame(tick);
 }
 
 // ---------------------------------------------------------------- room
@@ -51,18 +51,21 @@ function renderRoom() {
     if (!el) {
       el = document.createElement("div");
       el.className = "slime";
-      el.innerHTML = `<div class="bubble"></div><div class="body"></div><div class="tag"></div>`;
+      el.innerHTML = `<div class="bubble"></div><div class="figure"><div class="shadow"></div><div class="body"><div class="flip"></div></div></div><div class="tag"></div>`;
       el.addEventListener("click", () => selectSlime(s.id));
       floor.appendChild(el);
       els[s.id] = el;
-      place(el, rand(10, 85), rand(4, 60), true);
-      el._next = Date.now() + rand(800, 4000);
+      el._mode = "idle";
+      el._path = [];
+      const lane = pick(LANES);
+      setPos(el, rand(8, 92), lane + rand(-2, 2));
+      el._next = performance.now() + rand(500, 4000);
     }
-    el.querySelector(".body").innerHTML = draw(s);
+    el.querySelector(".flip").innerHTML = draw(s);
     el.querySelector(".tag").textContent = skillIcons(s) + s.name;
     el.title = `${s.name}${s.role ? " · " + s.role : ""}`;
     el.classList.toggle("selected", s.id === selectedId);
-    if (seated.has(s.id) && !el._walking) sitAt(s.id, true);
+    if (el._mode === "seated") snapToSeat(s.id);   // desks can move when slimes come and go
   }
   $("#empty-room").hidden = slimes.length > 0;
   $("#count").textContent = `${slimes.length} / ${MAX_SLIMES} slimes`;
@@ -72,16 +75,19 @@ function renderRoom() {
 // Things further back (higher up the floor) are drawn smaller and behind.
 // Each depth has three layers: chair (0), slime (1), desk (2).
 const depthAt = (y) => 1 - y / 100 * 0.75;
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
-function place(el, x, y, instant, layer = 1, dx = 0, dy = 0) {
-  if (instant) el.style.transition = "none";
-  const d = depthAt(y);
-  el.style.left = dx ? `calc(${x}% + ${(dx * d).toFixed(1)}px)` : x + "%";
-  el.style.bottom = dy ? `calc(${y}% + ${(dy * d).toFixed(1)}px)` : y + "%";
+function place(el, x, y, layer = 1, depthY = y) {
+  const d = depthAt(depthY);
+  el.style.left = x + "%";
+  el.style.bottom = y + "%";
   el.style.setProperty("--depth", d.toFixed(3));
-  el.style.zIndex = String((100 - Math.round(y)) * 3 + layer);
-  el._x = x; el._y = y;
-  if (instant) requestAnimationFrame(() => (el.style.transition = ""));
+  el.style.zIndex = String((100 - Math.round(depthY)) * 3 + layer);
+}
+
+function setPos(el, x, y, depthY = y) {
+  el._x = x; el._y = y; el._depthY = depthY;
+  place(el, x, y, 1, depthY);
 }
 
 // ---------------------------------------------------------------- desks
@@ -90,7 +96,7 @@ function place(el, x, y, instant, layer = 1, dx = 0, dy = 0) {
 function deskSpot(i) {
   return { x: 14 + (i % 4) * 24, y: [9, 35, 61][Math.floor(i / 4)] ?? 61 };
 }
-const SEAT_DX = 19, SEAT_DY = 21;   // where the slime sits, relative to its desk
+const SEAT_DX = 19, SEAT_DY = 21;   // where a slime sits, in px from its desk's anchor
 
 function renderDesk(s, i) {
   let d = desks[s.id];
@@ -111,8 +117,8 @@ function renderDesk(s, i) {
     d = desks[s.id] = { desk, chair };
   }
   const spot = deskSpot(i);
-  place(d.chair, spot.x, spot.y, true, 0);
-  place(d.desk, spot.x, spot.y, true, 2);
+  place(d.chair, spot.x, spot.y, 0);
+  place(d.desk, spot.x, spot.y, 2);
   d.desk.querySelector("b").textContent = s.role || "Villager";
   d.desk.querySelector("span").textContent = s.name;
   d.desk.title = `${s.name}'s desk: click to chat`;
@@ -122,36 +128,179 @@ function renderDesk(s, i) {
   d.desk.classList.toggle("working", busy.has(s.id));
 }
 
-// Walk a slime to its desk and sit down.
-function sitAt(id, instant) {
+// The seat, as a floor position (the px offset turned into % of the floor).
+function seatOf(id) {
+  const spot = deskSpot(slimes.findIndex((s) => s.id === id));
+  const floor = $("#floor");
+  const d = depthAt(spot.y);
+  return {
+    x: spot.x + SEAT_DX * d / floor.clientWidth * 100,
+    y: spot.y + SEAT_DY * d / floor.clientHeight * 100,
+    depthY: spot.y,
+  };
+}
+
+function snapToSeat(id) {
   const el = els[id];
-  const i = slimes.findIndex((s) => s.id === id);
-  if (!el || i < 0) return;
-  const spot = deskSpot(i);
+  const seat = seatOf(id);
+  setPos(el, seat.x, seat.y, seat.depthY);
+}
+
+// ---------------------------------------------------------------- walking
+// Slimes walk at a steady pace along the aisles between desk rows, face the
+// way they're going, pause, and now and then visit something or someone.
+
+const LANES = [2, 22, 48, 72];          // aisle heights (% up the floor)
+const WALK_SPEED = 70;                  // px per second at the front of the room
+const nearestLane = (y) => LANES.reduce((a, b) => (Math.abs(b - y) < Math.abs(a - y) ? b : a));
+
+// An L-shaped route: into the nearest aisle, along it, then up or down to the goal.
+function routeTo(el, x, y, depthY = y) {
+  const lane = nearestLane(el._y);
+  const path = [];
+  if (Math.abs(el._y - lane) > 1.5 && Math.abs(el._y - y) > 1.5) path.push({ x: el._x, y: lane });
+  if (Math.abs(el._x - x) > 1) path.push({ x, y: path.length ? lane : el._y });
+  path.push({ x, y, depthY });
+  return path;
+}
+
+function walk(el, x, y, onArrive, depthY) {
+  el._path = routeTo(el, x, y, depthY);
+  el._onArrive = onArrive || null;
+  if (el._mode !== "toSeat") el._mode = "walk";
+  el.classList.add("walking");
+}
+
+// Walk a slime to its desk and sit down.
+function sitAt(id) {
+  const el = els[id];
+  if (!el) return;
   seated.add(id);
-  if (instant) {
+  el.classList.remove("seated");
+  const seat = seatOf(id);
+  el._mode = "toSeat";
+  el.classList.add("hurry");
+  walk(el, seat.x, seat.y, () => {
+    el.classList.remove("hurry");
+    el._mode = "seated";
     el.classList.add("seated");
-    place(el, spot.x, spot.y, true, 1, SEAT_DX, SEAT_DY);
-    return;
-  }
-  el._walking = true;
-  el.classList.add("moving");
-  place(el, spot.x, spot.y, false, 1, SEAT_DX, SEAT_DY);
-  setTimeout(() => {
-    el._walking = false;
-    el.classList.remove("moving");
-    if (seated.has(id)) el.classList.add("seated");
-  }, 2400);
+    setFacing(el, 1);
+  }, seat.depthY);
 }
 
 function standUp(id) {
   const el = els[id];
   seated.delete(id);
   if (!el) return;
-  el.classList.remove("seated");
-  // Step out in front of the desk, then wander as usual.
-  place(el, el._x, Math.max(2, el._y - 8));
-  el._next = Date.now() + 2500;
+  el.classList.remove("seated", "hurry");
+  el._mode = "idle";
+  // Step out into the aisle in front of the desk.
+  const spot = deskSpot(slimes.findIndex((s) => s.id === id));
+  setPos(el, el._x, spot.y + 1);
+  walk(el, el._x + rand(-6, 6), nearestLane(spot.y - 8), () => idleFor(el, 1500, 4000));
+}
+
+function setFacing(el, dir) {
+  el.classList.toggle("facing-left", dir < 0);
+}
+
+function idleFor(el, min, max) {
+  el._mode = "idle";
+  el.classList.remove("walking");
+  el._next = performance.now() + rand(min, max);
+}
+
+// Somewhere to go when there's nothing to do.
+const SPOTS = [
+  { x: 5, y: 66, say: ["💧 *sip*", "Hydration break!", "💧"] },        // water cooler
+  { x: 94, y: 68, say: ["🌿 hello plant", "*waters plant*", "🌱"] },     // plant
+  { x: 16, y: 74, say: ["☀️ nice view", "*looks outside*", "☁️"] },      // under the windows
+  { x: 38, y: 74, say: ["What a day ☀️", "🏙️"] },
+];
+const SMALL_TALK = [["Hey!", "Hi! 😄"], ["Coffee?", "Always ☕"], ["Nice hat!", "Thanks ✨"],
+  ["Busy day?", "Very! 💼"], ["Did you see that?", "Wow 👀"], ["High five!", "✋"]];
+
+function chooseNext(id, el, now) {
+  const roll = Math.random();
+  if (roll < 0.18) {
+    // Go say hi to another slime that's free.
+    const others = Object.entries(els).filter(([oid, o]) => oid !== id && o._mode === "idle" && !seated.has(oid));
+    if (others.length) {
+      const [oid, other] = pick(others);
+      other._next = now + 9000;                 // wait for me
+      const side = el._x < other._x ? -1 : 1;
+      walk(el, Math.min(95, Math.max(5, other._x + side * 7)), other._y, () => {
+        setFacing(el, -side);
+        setFacing(other, side);
+        const [a, b] = pick(SMALL_TALK);
+        showBubble(id, a, 2200);
+        setTimeout(() => showBubble(oid, b, 2200), 900);
+        idleFor(el, 3500, 6000);
+        other._next = performance.now() + rand(3000, 5000);
+      });
+      return;
+    }
+  }
+  if (roll < 0.38) {
+    const spot = pick(SPOTS);
+    walk(el, spot.x + rand(-2, 2), spot.y, () => {
+      showBubble(id, pick(spot.say), 2000);
+      idleFor(el, 2500, 6000);
+    });
+    return;
+  }
+  if (roll < 0.45) {
+    // A happy little hop on the spot.
+    el.classList.add("jump");
+    setTimeout(() => el.classList.remove("jump"), 700);
+    idleFor(el, 2000, 5000);
+    return;
+  }
+  if (roll < 0.55) {
+    setFacing(el, el.classList.contains("facing-left") ? 1 : -1);   // look around
+    idleFor(el, 1500, 3500);
+    return;
+  }
+  // Stroll somewhere along an aisle.
+  const lane = Math.random() < 0.6 ? nearestLane(el._y) : pick(LANES);
+  walk(el, rand(6, 94), lane + rand(-1.5, 1.5), () => idleFor(el, 2500, 8000));
+}
+
+let lastFrame = performance.now();
+function tick(now) {
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  const floor = $("#floor");
+  const W = floor.clientWidth, H = floor.clientHeight;
+  for (const [id, el] of Object.entries(els)) {
+    if (el._mode === "walk" || el._mode === "toSeat") {
+      const target = el._path[0];
+      if (!target) continue;
+      const hurry = el._mode === "toSeat" ? 3.5 : 1;          // called to the desk: hurry!
+      const step = WALK_SPEED * hurry * depthAt(el._y) * dt;  // further back = smaller steps
+      const dxPx = (target.x - el._x) / 100 * W;
+      const dyPx = (target.y - el._y) / 100 * H;
+      const dist = Math.hypot(dxPx, dyPx);
+      if (Math.abs(dxPx) > 0.5) setFacing(el, Math.sign(dxPx));
+      if (dist <= step) {
+        el._path.shift();
+        setPos(el, target.x, target.y, el._path.length ? target.y : (target.depthY ?? target.y));
+        if (!el._path.length) {
+          el.classList.remove("walking");
+          const done = el._onArrive;
+          el._onArrive = null;
+          if (el._mode === "walk") el._mode = "idle";
+          if (done) done();
+          else idleFor(el, 2500, 7000);
+        }
+      } else {
+        setPos(el, el._x + dxPx / dist * step / W * 100, el._y + dyPx / dist * step / H * 100);
+      }
+    } else if (el._mode === "idle" && !busy.has(id) && !seated.has(id) && now >= el._next) {
+      chooseNext(id, el, now);
+    }
+  }
+  requestAnimationFrame(tick);
 }
 
 // Seat whoever should be at work, and let everyone else get up.
@@ -162,19 +311,6 @@ function syncSeats() {
     else if (!atWork && seated.has(s.id)) standUp(s.id);
   }
   renderRoom();
-}
-
-function wander() {
-  const now = Date.now();
-  for (const [id, el] of Object.entries(els)) {
-    if (busy.has(id) || seated.has(id) || now < el._next) continue;
-    const x = Math.min(88, Math.max(8, el._x + rand(-22, 22)));
-    const y = Math.min(62, Math.max(3, el._y + rand(-12, 12)));
-    el.classList.add("moving");
-    place(el, x, y);
-    setTimeout(() => el.classList.remove("moving"), 2400);
-    el._next = now + rand(3500, 9000);
-  }
 }
 
 function showBubble(id, text, ms) {
