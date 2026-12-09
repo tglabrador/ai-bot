@@ -23,6 +23,7 @@ async function init() {
   slimes = data.slimes;
   buildCreatorOptions();
   renderRoom();
+  loadInbox();
   setInterval(wander, 1200);
 }
 
@@ -46,7 +47,7 @@ function renderRoom() {
       el._next = Date.now() + rand(800, 4000);
     }
     el.querySelector(".body").innerHTML = draw(s);
-    el.querySelector(".tag").textContent = s.name;
+    el.querySelector(".tag").textContent = skillIcons(s) + s.name;
     el.title = `${s.name}${s.role ? " · " + s.role : ""}`;
     el.classList.toggle("selected", s.id === selectedId);
   }
@@ -110,23 +111,82 @@ function renderChat() {
   $("#chat-name").textContent = s.name;
   const persona = OPTIONS.personalities[s.personality]?.label || "";
   $("#chat-meta").textContent = [s.role || "Villager", persona].join(" · ");
+  $("#chat-skills").innerHTML = (s.skills || []).map((k) => {
+    const sk = OPTIONS.skills[k];
+    return sk ? `<span class="skill-pill" title="${sk.blurb}">${sk.icon} ${sk.label}</span>` : "";
+  }).join("");
 
   const log = $("#chat-log");
   log.innerHTML = "";
   const msgs = chats[s.id] || [];
-  if (!msgs.length) addMsg("hint", `Say hi to ${s.name}!`);
-  for (const m of msgs) addMsg(m.error ? "assistant error" : m.role, m.pending && !m.content ? "…" : m.content);
+  if (!msgs.length) {
+    const canSearch = (s.skills || []).includes("researcher");
+    addMsg({ role: "hint", content: canSearch
+      ? `Say hi to ${s.name}! Ask them to look anything up on the web.`
+      : `Say hi to ${s.name}!` });
+  }
+  for (const m of msgs) addMsg(m);
   $("#chat-send").disabled = busy.has(s.id);
 }
 
-function addMsg(cls, text) {
+const skillIcons = (s) => (s.skills || []).map((k) => OPTIONS.skills[k]?.icon || "").join("") + ((s.skills || []).length ? " " : "");
+
+// One chat message: the text, plus (for research) what it's doing and the pages it used.
+function msgElement(m) {
   const div = document.createElement("div");
-  div.className = "msg " + cls;
-  div.textContent = text;
+  div.className = "msg " + (m.error ? "assistant error" : m.role);
+  const text = document.createElement("div");
+  text.textContent = m.pending && !m.content ? "…" : m.content;
+  div.appendChild(text);
+  if (m.pending && m.status) {
+    const st = document.createElement("div");
+    st.className = "msg-status";
+    st.textContent = "🔍 " + m.status;
+    div.appendChild(st);
+  }
+  if (m.sources?.length) {
+    const box = document.createElement("div");
+    box.className = "msg-sources";
+    box.append("Sources:");
+    for (const src of m.sources) {
+      if (!/^https?:\/\//.test(src.url)) continue;
+      const a = document.createElement("a");
+      a.href = src.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.textContent = src.title || new URL(src.url).hostname;
+      a.title = src.url;
+      box.appendChild(a);
+    }
+    div.appendChild(box);
+  }
+  return div;
+}
+
+function addMsg(m) {
   const log = $("#chat-log");
+  const div = msgElement(m);
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
   return div;
+}
+
+// The server mixes small JSON notes into the reply between \x1e and \x1f.
+function parseReply(raw, reply) {
+  let text = "";
+  let i = 0;
+  while (i < raw.length) {
+    const start = raw.indexOf("\x1e", i);
+    if (start < 0) { text += raw.slice(i); break; }
+    text += raw.slice(i, start);
+    const end = raw.indexOf("\x1f", start);
+    if (end < 0) break;                       // note still arriving
+    try {
+      const note = JSON.parse(raw.slice(start + 1, end));
+      if (note.status) reply.status = note.status;
+      if (note.sources) reply.sources = note.sources;
+    } catch { /* ignore a bad note */ }
+    i = end + 1;
+  }
+  reply.content = text;
 }
 
 async function sendMessage(e) {
@@ -157,13 +217,20 @@ async function sendMessage(e) {
     });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
+    let raw = "";
+    let lastStatus = "";
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      reply.content += decoder.decode(value, { stream: true });
+      raw += decoder.decode(value, { stream: true });
+      parseReply(raw, reply);
+      if (reply.status && reply.status !== lastStatus) {
+        lastStatus = reply.status;
+        showBubble(id, reply.status.startsWith("Reading") ? "reading… 📖" : "searching… 🔍");
+      }
       if (selectedId === id) {
         const last = $("#chat-log").lastElementChild;
-        if (last) { last.textContent = reply.content; $("#chat-log").scrollTop = 1e9; }
+        if (last) { last.replaceWith(msgElement(reply)); $("#chat-log").scrollTop = 1e9; }
       }
     }
   } catch {
@@ -202,7 +269,7 @@ function randomSlime() {
     ears: pickKey(OPTIONS.ears), wings: sometimes("wings", 0.4), pattern: sometimes("pattern", 0.5),
     hat: sometimes("hat", 0.5), outfit: sometimes("outfit", 0.5), glasses: sometimes("glasses", 0.35),
     personality: pickKey(Object.fromEntries(Object.entries(OPTIONS.personalities).filter(([k]) => k !== "custom"))),
-    custom_personality: "",
+    custom_personality: "", skills: [],
   };
 }
 
@@ -214,6 +281,16 @@ function buildCreatorOptions() {
     $(`#f-${field}`).innerHTML = Object.entries(opts).map(([k, label]) =>
       `<button type="button" class="chip" data-key="${k}">${label}</button>`).join("");
   }
+  $("#f-skills").innerHTML = Object.entries(OPTIONS.skills).map(([k, sk]) =>
+    `<button type="button" class="card" data-key="${k}" aria-pressed="false"><b>${sk.icon} ${sk.label}</b><span>${sk.blurb}</span></button>`).join("");
+  $("#f-skills").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-key]");
+    if (!btn) return;
+    const k = btn.dataset.key;
+    const have = draft.skills || [];
+    draft.skills = have.includes(k) ? have.filter((x) => x !== k) : [...have, k];
+    syncCreator(false);
+  });
   $("#f-personality").innerHTML = Object.entries(OPTIONS.personalities).map(([k, p]) =>
     `<button type="button" class="card" data-key="${k}"><b>${p.label}</b><span>${p.blurb}</span></button>`).join("");
 
@@ -233,7 +310,7 @@ function buildCreatorOptions() {
 
 function openCreator(id) {
   editingId = id || null;
-  draft = id ? { ...bySlimeId(id) } : randomSlime();
+  draft = id ? { ...bySlimeId(id), skills: [...(bySlimeId(id).skills || [])] } : randomSlime();
   $("#creator-title").textContent = id ? `Edit ${draft.name}` : "New slime";
   $("#save").textContent = id ? "Save changes" : "Make slime";
   $("#delete-slime").hidden = !id;
@@ -255,6 +332,11 @@ function syncCreator(syncInputs = true) {
     for (const b of document.querySelectorAll(`#f-${field} [data-key]`)) {
       b.classList.toggle("active", b.dataset.key === draft[field]);
     }
+  }
+  for (const b of document.querySelectorAll("#f-skills [data-key]")) {
+    const on = (draft.skills || []).includes(b.dataset.key);
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
   }
   $("#f-custom").hidden = draft.personality !== "custom";
 }
@@ -297,20 +379,72 @@ async function deleteSlime() {
   renderChat();
 }
 
+// ---------------------------------------------------------------- suggestions inbox
+
+let suggestions = [];
+
+async function loadInbox() {
+  try { suggestions = await (await fetch("/api/suggestions")).json(); } catch { suggestions = []; }
+  renderInbox();
+}
+
+function renderInbox() {
+  const fresh = suggestions.filter((x) => !x.vote).length;
+  $("#inbox-badge").hidden = !fresh;
+  $("#inbox-badge").textContent = fresh;
+  const list = $("#inbox-list");
+  list.innerHTML = "";
+  for (const sg of suggestions) {
+    const card = document.createElement("div");
+    card.className = "idea" + (sg.vote ? " " + sg.vote : "");
+    card.innerHTML = `<div class="idea-title"><span class="idea-icon"></span><b></b><em></em></div><p class="idea-pitch"></p><p class="idea-needs"></p><div class="idea-actions"></div>`;
+    card.querySelector(".idea-icon").textContent = sg.icon;
+    card.querySelector("b").textContent = sg.title;
+    card.querySelector("em").textContent = sg.vote === "liked" ? "liked 💚" : sg.vote === "dismissed" ? "not now" : "new";
+    card.querySelector(".idea-pitch").textContent = sg.pitch;
+    card.querySelector(".idea-needs").textContent = "Needs: " + sg.needs;
+    const actions = card.querySelector(".idea-actions");
+    const button = (label, cls, vote) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn " + cls; b.textContent = label;
+      b.addEventListener("click", () => voteSuggestion(sg, vote));
+      actions.appendChild(b);
+    };
+    if (sg.vote) button("Undo", "btn-ghost", null);
+    else { button("I like it", "btn-primary", "liked"); button("Not now", "btn-ghost", "dismissed"); }
+    list.appendChild(card);
+  }
+}
+
+async function voteSuggestion(sg, vote) {
+  sg.vote = vote;
+  renderInbox();
+  await fetch(`/api/suggestions/${sg.id}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vote }),
+  });
+}
+
+$("#inbox-btn").addEventListener("click", () => { $("#inbox").hidden = !$("#inbox").hidden; });
+$("#inbox-close").addEventListener("click", () => { $("#inbox").hidden = true; });
+
 // ---------------------------------------------------------------- wiring
 
 $("#new-slime").addEventListener("click", () => openCreator());
 $("#edit-slime").addEventListener("click", () => openCreator(selectedId));
 $("#randomize").addEventListener("click", () => {
   const keep = { name: draft.name, role: draft.role };
-  draft = { ...draft, ...randomSlime(), ...(editingId ? keep : {}) };
+  draft = { ...draft, ...randomSlime(), skills: draft.skills, ...(editingId ? keep : {}) };
   syncCreator();
 });
 $("#cancel").addEventListener("click", closeCreator);
 $("#delete-slime").addEventListener("click", deleteSlime);
 $("#creator-form").addEventListener("submit", saveSlime);
 $("#creator").addEventListener("click", (e) => { if (e.target.id === "creator") closeCreator(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#creator").hidden) closeCreator(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("#creator").hidden) closeCreator();
+  else $("#inbox").hidden = true;
+});
 
 $("#chat-form").addEventListener("submit", sendMessage);
 $("#chat-input").addEventListener("keydown", (e) => {

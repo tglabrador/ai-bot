@@ -13,6 +13,9 @@
     <div class="brand"><span class="brand-dot"></span>Slime Village</div>
     <div class="topbar-right">
       <span id="count" class="count"></span>
+      <button id="inbox-btn" class="icon-btn" aria-label="Skill suggestions" title="Skill suggestions">
+        ✉️<span id="inbox-badge" class="badge" hidden></span>
+      </button>
       <button id="new-slime" class="btn btn-primary">+ New slime</button>
     </div>
   </header>
@@ -45,6 +48,7 @@
           <div class="chat-who">
             <div class="chat-name" id="chat-name"></div>
             <div class="chat-meta" id="chat-meta"></div>
+            <div class="chat-skills" id="chat-skills"></div>
           </div>
           <button class="btn btn-ghost" id="edit-slime">Edit</button>
         </div>
@@ -78,6 +82,7 @@
         <fieldset><legend>Hat</legend><div class="chips" id="f-hat"></div></fieldset>
         <fieldset><legend>Outfit</legend><div class="chips" id="f-outfit"></div></fieldset>
         <fieldset><legend>Glasses</legend><div class="chips" id="f-glasses"></div></fieldset>
+        <fieldset><legend>Skills</legend><div class="cards" id="f-skills"></div></fieldset>
         <fieldset><legend>Personality</legend><div class="cards" id="f-personality"></div>
           <textarea id="f-custom" rows="3" maxlength="600" hidden
             placeholder="Describe how this slime talks and acts, e.g. 'A sleepy cat lover who yawns a lot and explains things with cat metaphors.'"></textarea>
@@ -92,6 +97,16 @@
       </form>
     </div>
   </div>
+
+  <!-- Skill suggestions inbox -->
+  <aside class="inbox" id="inbox" hidden aria-label="Skill suggestions">
+    <div class="inbox-head">
+      <h2>Skill ideas</h2>
+      <button class="btn btn-ghost" id="inbox-close" type="button">Close</button>
+    </div>
+    <p class="inbox-intro">Ideas for new slime skills. Tap <b>I like it</b> on the ones you want, then ask Claude to add them.</p>
+    <div id="inbox-list"></div>
+  </aside>
 
   <script src="{{ url_for('static', filename='slimes.js') }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>

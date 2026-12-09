@@ -1,0 +1,44 @@
+[
+  {
+    "id": "chief",
+    "icon": "👑",
+    "title": "Chief Slime",
+    "pitch": "Give one big job to a Chief Slime. It splits it into tasks and hands each to the slime with the right skill, e.g. the Researcher looks things up, then the Writer turns it into a post.",
+    "needs": "Nothing new. Uses the slimes you already have."
+  },
+  {
+    "id": "writer",
+    "icon": "✍️",
+    "title": "Writer",
+    "pitch": "Drafts emails, posts, stories and scripts in a style you choose, and can rewrite anything you paste to be shorter, friendlier or more formal.",
+    "needs": "Nothing new."
+  },
+  {
+    "id": "memory",
+    "icon": "🧠",
+    "title": "Memory",
+    "pitch": "The slime remembers things about you between chats (your name, your projects, what you like), and chats stay saved when you reload the page.",
+    "needs": "Nothing new. Saved on your computer only."
+  },
+  {
+    "id": "coder",
+    "icon": "🧮",
+    "title": "Coder & Calculator",
+    "pitch": "Runs real Python code in a safe sandbox, so it can do exact maths, make charts and analyse a spreadsheet you give it, instead of guessing.",
+    "needs": "Nothing new. The code runs on Anthropic's servers, not your computer."
+  },
+  {
+    "id": "reader",
+    "icon": "📎",
+    "title": "File Reader",
+    "pitch": "Drop a PDF, image or document into the chat and the slime reads it: summaries, answers about it, or pulling out the important bits.",
+    "needs": "Nothing new."
+  },
+  {
+    "id": "shorts",
+    "icon": "🎬",
+    "title": "Video Maker",
+    "pitch": "Ask for a YouTube Short on any topic; the slime writes the script and beats, then hands it to the shorts creator you installed to render the video.",
+    "needs": "Your ElevenLabs key in the shorts creator's .env. Best done after Chief Slime."
+  }
+]
