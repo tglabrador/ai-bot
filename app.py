@@ -8,6 +8,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from types import SimpleNamespace
 from pathlib import Path
@@ -60,6 +61,28 @@ def model_for(skills):
     if tier == "haiku" and any(SKILLS[k].get("tools") for k in skills):
         tier = "sonnet"   # Claude's web search and code running need Sonnet or Opus
     return MODELS[tier]
+
+
+# After Claude hits a limit, skip straight to the backup for a while instead of waiting
+# on Claude to fail again for every message.
+CLAUDE_REST = {"until": 0.0, "why": ""}
+
+
+def rest_claude(seconds, why):
+    CLAUDE_REST["until"] = time.time() + seconds
+    CLAUDE_REST["why"] = why
+
+
+def claude_resting():
+    """Seconds left of Claude's rest (0 = try Claude)."""
+    return max(0, int(CLAUDE_REST["until"] - time.time()))
+
+
+def retry_after(e, default):
+    try:
+        return max(5, min(3600, int(float(e.response.headers.get("retry-after", default)))))
+    except (AttributeError, TypeError, ValueError):
+        return default
 
 
 def load_settings():
@@ -525,25 +548,37 @@ def chat(slime_id):
     def generate():
         sources, files, sent = {}, [], []
         claude_problem = None
-        if mode != "local":
+        resting = claude_resting() if mode == "auto" else 0
+        if resting:
+            claude_problem = CLAUDE_REST["why"]
+        elif mode != "local":
             try:
                 yield from run("claude", sources, files, sent)
             except (anthropic.AuthenticationError, TypeError):
                 # TypeError = no key set at all; AuthenticationError = key is wrong.
-                claude_problem = ("No valid API key. Paste your key after ANTHROPIC_API_KEY= in the .env file "
+                claude_problem = ("No Claude key yet. Paste your key after ANTHROPIC_API_KEY= in the .env file "
                                   "in the Slime Village folder, save it, and send your message again.")
-            except anthropic.RateLimitError:
-                claude_problem = "Claude is getting too many requests right now. Wait a moment and try again."
+            except anthropic.RateLimitError as e:
+                claude_problem = "Claude hit its usage limit for now."
+                rest_claude(retry_after(e, 60), claude_problem)
             except anthropic.APIStatusError as e:
-                claude_problem = (f"Claude's account is out of credits: {e.message}" if "credit" in str(e.message).lower()
-                                  else f"The Claude API returned {e.status_code}: {e.message}")
+                if "credit" in str(e.message).lower():
+                    claude_problem = "Claude's account is out of credits."
+                    rest_claude(600, claude_problem)   # check again in 10 minutes, in case credits were added
+                elif e.status_code in (500, 502, 503, 504, 529):
+                    claude_problem = "Claude is overloaded right now."
+                    rest_claude(retry_after(e, 60), claude_problem)
+                else:
+                    claude_problem = f"The Claude API returned {e.status_code}: {e.message}"
             except anthropic.APIConnectionError:
                 claude_problem = "Could not reach Claude. Check your internet connection."
+                rest_claude(30, claude_problem)
         if mode == "local" or (claude_problem and mode == "auto" and not sent):
             local = local_ai.status()
             if local["ready"]:
                 if claude_problem:
-                    yield control({"status": "Claude isn't available, so the free local AI is answering"})
+                    why = claude_problem.split(".")[0]
+                    yield control({"status": f"{why}, so the free local AI is answering"[:120]})
                 try:
                     yield from run("local", sources, files, sent)
                     claude_problem = None
@@ -566,8 +601,10 @@ def chat(slime_id):
 
 @app.get("/api/ai")
 def ai_status():
+    refresh_client()
     return jsonify({**load_settings(), "local": local_ai.status(),
-                    "claude_key": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())})
+                    "claude_key": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
+                    "claude_resting": claude_resting(), "claude_rest_why": CLAUDE_REST["why"]})
 
 
 @app.put("/api/ai")

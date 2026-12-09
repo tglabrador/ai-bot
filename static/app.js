@@ -36,9 +36,11 @@ async function loadAI(change) {
   const dot = $("#ai-dot");
   const localOk = ai.local.ready;
   const ok = ai.ai === "local" ? localOk : ai.ai === "claude" ? ai.claude_key : ai.claude_key || localOk;
-  dot.className = "ai-dot " + (ok ? "ok" : "bad");
+  const resting = ai.ai === "auto" && ai.claude_resting > 0;
+  dot.className = "ai-dot " + (resting ? "rest" : ok ? "ok" : "bad");
   dot.title = [
-    ai.claude_key ? "Claude: key found" : "Claude: no key in .env",
+    resting ? `Claude: resting after a limit (${ai.claude_rest_why}). Back in about ${Math.ceil(ai.claude_resting / 60)} min; the free local AI answers until then.`
+      : ai.claude_key ? "Claude: key found" : "Claude: no key in .env",
     localOk ? `Free local AI: ready (${ai.local.model})` : ai.local.running ? `Free local AI: Ollama is running but ${ai.local.model} isn't downloaded` : "Free local AI: Ollama isn't running",
   ].join("\n");
 }
@@ -46,6 +48,7 @@ async function loadAI(change) {
 async function init() {
   await loadVillage();
   loadAI();
+  setInterval(() => loadAI(), 30000);   // keep the dot current (Claude coming back after a limit)
   try { Object.assign(topics, await (await fetch("/api/chats")).json()); } catch { /* no saved chats */ }
   renderDock();
   buildCreatorOptions();
@@ -927,6 +930,7 @@ async function sendMessage(e) {
   syncSeats();   // gets up if you've moved on to another slime
   topic.updated = Date.now();
   saveChat(id);
+  loadAI();
   renderDock();
   if (selectedId === id) { renderChat(); $("#chat-input").focus(); }
 }
