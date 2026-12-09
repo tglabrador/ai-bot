@@ -534,7 +534,17 @@ function msgElement(m) {
     div.appendChild(at);
   }
   for (const f of m.files || []) {
-    if (!f.url?.startsWith("/files/")) continue;
+    if (!f.url?.startsWith("/files/") && !f.url?.startsWith("/edits/")) continue;
+    if (f.video) {
+      const box = document.createElement("div");
+      box.className = "msg-video";
+      box.innerHTML = `<video controls preload="metadata" playsinline></video><a download>⬇ Download</a>`;
+      box.querySelector("video").src = f.url;
+      box.querySelector("a").href = f.url;
+      box.querySelector("a").textContent = "⬇ " + f.name;
+      div.appendChild(box);
+      continue;
+    }
     const a = document.createElement("a");
     a.href = f.url; a.target = "_blank"; a.rel = "noopener"; a.className = "msg-file";
     if (f.image) { const img = document.createElement("img"); img.src = f.url; img.alt = f.name; a.appendChild(img); }

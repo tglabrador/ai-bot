@@ -1,5 +1,19 @@
 [
   {
+    "id": "editor",
+    "icon": "✂️",
+    "title": "Video Editor",
+    "pitch": "Snip trims, speeds up, crops to 9:16, fades, adds background music and joins clips, right on your computer. Drop your own videos and music in the shorts creator's my-videos folder.",
+    "needs": "ffmpeg (already installed)."
+  },
+  {
+    "id": "uploader",
+    "icon": "📤",
+    "title": "Uploader",
+    "pitch": "Posty checks a finished video against TikTok, YouTube Shorts and Facebook Reels limits and packs a ready-to-post folder with the video, cover, captions and an upload checklist.",
+    "needs": "Nothing new. You still press Post yourself on each platform."
+  },
+  {
     "id": "chief",
     "icon": "👑",
     "title": "Chief Slime",

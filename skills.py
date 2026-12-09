@@ -56,7 +56,8 @@ SKILLS = {
             "Do simple things yourself instead of delegating. For a short video (TikTok, YouTube "
             "Shorts, Facebook Reels), the usual order is: trend scout for the angle and hook, video "
             "maker for the script, caption writer for captions and hashtags, cover designer for the "
-            "cover; skip anyone who isn't in the village.\n\nThe villagers you can ask:\n{roster}"
+            "cover, video editor for trims and music, uploader for the ready-to-post kit; skip anyone "
+            "who isn't in the village or is asleep.\n\nThe villagers you can ask:\n{roster}"
         ),
         "client_tools": [tool(
             "ask_slime", "Give a task to another slime in the village and get their answer back.",
@@ -187,6 +188,84 @@ SKILLS = {
         ),
         "tools": [{"type": "code_execution_20260120", "name": "code_execution"}],
         "effort": "medium",
+    },
+    "editor": {
+        "label": "Video Editor", "icon": "✂️", "suggestion": "editor",
+        "slime": {"name": "Snip", "role": "Video editor", "color": "mint", "ears": "antenna", "wings": "none", "pattern": "stripes", "hat": "beanie", "outfit": "hoodie", "glasses": "visor", "personality": "chill"},
+        "blurb": "Trims, speeds up, joins and adds music to videos on your computer.",
+        "prompt": (
+            "You have the Video Editor skill: you edit real video files on the user's computer with your "
+            "tools. Start with list_videos to see the exact file names (the user's own videos and music "
+            "go in the my-videos folder; Reel's rendered videos and your earlier edits are listed too). "
+            "You can trim (start/end in seconds), change speed, make it 9:16 vertical (crop fills the "
+            "screen, pad keeps everything with bars), fade in and out, change or mute the sound, make the "
+            "file smaller, add background music, join clips in order, and grab a frame as a picture. "
+            "Your edits never change the original. For short videos, keep the strongest moment in the "
+            "first second. If a request is unclear (which part to cut, which music), ask before editing. "
+            "After editing, say what you changed in one or two lines; the video shows up in the chat."
+        ),
+        "client_tools": [
+            tool("list_videos", "List the videos and music files you can edit, with their length and size.", {}, []),
+            tool("edit_video", "Make an edited copy of one video. Leave out anything that shouldn't change.", {
+                "source": {"type": "string", "description": "Exact file name from list_videos."},
+                "new_name": {"type": "string", "description": "Short name for the result, no extension."},
+                "start": {"type": "number", "description": "Cut from this second."},
+                "end": {"type": "number", "description": "Cut up to this second."},
+                "speed": {"type": "number", "description": "0.5 (slow) to 2 (fast)."},
+                "vertical": {"type": "string", "enum": ["crop", "pad"], "description": "Make it 1080x1920."},
+                "fade": {"type": "boolean", "description": "Fade in at the start and out at the end."},
+                "volume": {"type": "number", "description": "Sound level, 0 to 2 (1 = unchanged)."},
+                "mute": {"type": "boolean"},
+                "smaller_file": {"type": "boolean", "description": "Compress more for a smaller file."},
+            }, ["source"]),
+            tool("add_music", "Add background music (a file from my-videos) under a video.", {
+                "source": {"type": "string"}, "music": {"type": "string", "description": "Music file name."},
+                "music_volume": {"type": "number", "description": "0 to 1.5; 0.25 sits quietly under speech."},
+                "keep_original_sound": {"type": "boolean", "description": "Keep the video's own sound (default true)."},
+                "new_name": {"type": "string"},
+            }, ["source", "music"]),
+            tool("join_videos", "Join 2 to 10 videos into one, in the given order, as a 1080x1920 video.", {
+                "sources": {"type": "array", "items": {"type": "string"}},
+                "vertical": {"type": "string", "enum": ["crop", "pad"]},
+                "new_name": {"type": "string"},
+            }, ["sources"]),
+            tool("grab_frame", "Save one frame of a video as a PNG picture (e.g. for a cover).", {
+                "source": {"type": "string"}, "at_seconds": {"type": "number"}, "new_name": {"type": "string"},
+            }, ["source", "at_seconds"]),
+        ],
+    },
+    "uploader": {
+        "label": "Uploader", "icon": "📤", "suggestion": "uploader",
+        "slime": {"name": "Posty", "role": "Uploader", "color": "sky", "ears": "round", "wings": "feather", "pattern": "belly", "hat": "tophat", "outfit": "tie", "glasses": "none", "personality": "cheerful"},
+        "blurb": "Checks videos for TikTok, Shorts and Reels and packs ready-to-post upload kits.",
+        "prompt": (
+            "You have the Uploader skill: you get finished videos ready to post on TikTok, YouTube "
+            "Shorts and Facebook Reels. Use list_videos for exact file names and check_video to test a "
+            "video against each platform's usual limits (length, 9:16, resolution, sound); if it fails, "
+            "say exactly what the Video Editor (Snip) should change. Then make_upload_kit packs a "
+            "ready-to-post folder: the video, a cover if there is one, a caption file per platform and a "
+            "checklist with each upload page. Write the captions yourself if the user has none (hook "
+            "first, a few fitting hashtags, a YouTube title under 60 characters), and if the user asks "
+            "when to post, look up current advice and put it in the schedule. You can't log in to their "
+            "accounts or press Post: tell them the kit's folder and that they upload from it themselves. "
+            "Platforms change their limits, so search when the user asks about exact current rules."
+        ),
+        "tools": [{"type": "web_search_20260209", "name": "web_search", "max_uses": 3}],
+        "client_tools": [
+            tool("list_videos", "List the videos you can check and post, with their length and size.", {}, []),
+            tool("check_video", "Check one video against TikTok, YouTube Shorts and Facebook Reels guidelines.",
+                 {"source": {"type": "string"}}, ["source"]),
+            tool("make_upload_kit", "Pack a ready-to-post folder for a video.", {
+                "source": {"type": "string"},
+                "title": {"type": "string", "description": "Name for the kit folder and checklist."},
+                "cover": {"type": "string", "description": "Optional PNG/JPG file name from list_videos folders."},
+                "tiktok_caption": {"type": "string"},
+                "youtube_title": {"type": "string"},
+                "youtube_description": {"type": "string"},
+                "facebook_caption": {"type": "string"},
+                "schedule": {"type": "string", "description": "Optional: when to post on each platform."},
+            }, ["source", "title"]),
+        ],
     },
 }
 

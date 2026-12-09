@@ -14,7 +14,10 @@ import anthropic
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
-from skills import HANDLERS, SKILLS, load_memories, memory_file
+import video_tools
+from skills import HANDLERS as SKILL_HANDLERS, SKILLS, load_memories, memory_file
+
+HANDLERS = {**SKILL_HANDLERS, **video_tools.HANDLERS}
 
 load_dotenv()  # reads ANTHROPIC_API_KEY from .env if present
 
@@ -122,6 +125,7 @@ FLOORS = {"wood": "Wood", "tile": "Grey tiles", "carpet": "Blue carpet", "studio
 ROOM_ICONS = ["👑", "🎬", "📚", "💻", "✂️", "📤", "🎨", "📈", "✍️", "🧪", "💼", "🎧", "📦", "☕"]
 ROOM_PRESETS = {
     "boss": {"name": "Boss Office", "icon": "👑", "floor": "wood"},
+    "editing": {"name": "Editing & Uploading", "icon": "✂️", "floor": "marble"},
     "studio": {"name": "Video Studio", "icon": "🎬", "floor": "studio"},
     "research": {"name": "Research Library", "icon": "📚", "floor": "carpet"},
     "tech": {"name": "Tech Room", "icon": "💻", "floor": "tile"},
@@ -129,7 +133,8 @@ ROOM_PRESETS = {
 # Which preset room each skill belongs in, so related slimes end up together.
 SKILL_ROOM = {"chief": "boss", "writer": "studio", "shorts": "studio", "trends": "studio",
               "captions": "studio", "covers": "studio", "researcher": "research", "reader": "research",
-              "memory": "research", "coder": "tech"}
+              "memory": "research", "coder": "tech",
+              "editor": "editing", "uploader": "editing"}
 ROLE_ROOM = [("code", "tech"), ("research", "research"), ("read", "research"), ("memory", "research"),
              ("video", "studio"), ("edit", "studio"), ("caption", "studio"), ("trend", "studio"),
              ("cover", "studio"), ("writ", "studio"), ("chief", "boss"), ("boss", "boss"), ("help", "boss")]
@@ -169,10 +174,18 @@ def save_rooms(rooms):
     write_file(load_slimes(), rooms)
 
 
+def preset_room(rooms, preset_id):
+    """The room for a preset department: by id, or a room the user made with the same name."""
+    name = ROOM_PRESETS[preset_id]["name"].lower()
+    return next((r["id"] for r in rooms if r["id"] == preset_id), None) or \
+        next((r["id"] for r in rooms if r["name"].lower() == name), None)
+
+
 def ensure_room(rooms, preset_id):
     """Return a room id for a preset department, creating the room if it's missing."""
-    if any(r["id"] == preset_id for r in rooms):
-        return preset_id
+    found = preset_room(rooms, preset_id)
+    if found:
+        return found
     rooms.append(clean_room(ROOM_PRESETS[preset_id], preset_id))
     return preset_id
 
@@ -180,8 +193,9 @@ def ensure_room(rooms, preset_id):
 def default_room(raw, rooms):
     ids = {r["id"] for r in rooms}
     for k in raw.get("skills") or []:
-        if SKILL_ROOM.get(k) in ids:
-            return SKILL_ROOM[k]
+        found = SKILL_ROOM.get(k) and preset_room(rooms, SKILL_ROOM[k])
+        if found:
+            return found
     role = str(raw.get("role") or "").lower()
     for word, room in ROLE_ROOM:
         if word in role and room in ids:
@@ -532,8 +546,14 @@ def run_client_tool(slime, block, sources, files):
     handler = HANDLERS.get(block.name)
     if not handler:
         return f"Unknown tool {block.name}."
-    with _lock:
-        result, status = handler(slime, data)
+    if block.name in video_tools.RUNNING:
+        yield "status", video_tools.RUNNING[block.name]
+    if block.name in video_tools.HANDLERS:   # slow ffmpeg work: don't hold the village lock
+        result, status, made = handler(slime, data)
+        files.extend(made)
+    else:
+        with _lock:
+            result, status = handler(slime, data)
     if status:
         yield "status", status[:120]
     return result
@@ -722,6 +742,13 @@ def render_start():
 def render_status(jid):
     job = render.get(jid)
     return jsonify(job) if job else (jsonify({"error": "No such render."}), 404)
+
+
+@app.get("/edits/<name>")
+def edited_file(name):
+    if not re.fullmatch(video_tools.SAFE_NAME, name):
+        abort(404)
+    return send_from_directory(video_tools.EDIT_DIR, name)
 
 
 @app.get("/videos/<name>")
