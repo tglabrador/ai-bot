@@ -16,36 +16,23 @@
       <button id="inbox-btn" class="icon-btn" aria-label="Skill suggestions" title="Skill suggestions">
         ✉️<span id="inbox-badge" class="badge" hidden></span>
       </button>
+      <button id="new-room" class="btn btn-ghost">+ Room</button>
       <button id="new-slime" class="btn btn-primary">+ New slime</button>
     </div>
   </header>
 
   <div class="layout">
     <!-- The room the slimes live in -->
-    <section class="room" aria-label="Slime room">
-      <div class="wall">
-        <span class="lamp la"></span><span class="lamp lb"></span><span class="lamp lc"></span>
-        <div class="office-window w1"><div class="sky"><div class="city"></div><div class="cloud c1"></div></div></div>
-        <div class="office-window w2"><div class="sky"><div class="city"></div><div class="cloud c2"></div></div></div>
-        <div class="whiteboard"><span class="wb-title">Q4 goals</span><span class="wb-line l1"></span><span class="wb-line l2"></span><span class="wb-chart"></span></div>
-        <div class="company-sign">Slime Village <b>HQ</b></div>
-        <div class="clock" aria-hidden="true"><span class="hand h"></span><span class="hand m"></span></div>
-        <span class="frame fa"></span><span class="frame fb"></span>
-        <div class="bookshelf" aria-hidden="true">
-          <div class="books b1"><i></i><i></i><i></i><i></i><i></i></div>
-          <div class="books b2"><i></i><i></i><i></i><i></i></div>
-          <div class="books b3"><i></i><i></i><i></i><i></i><i></i></div>
+    <section class="office" aria-label="Office">
+      <div class="office-scroll">
+        <div class="plan" id="plan">
+          <div class="plan-col" id="col-left"></div>
+          <div class="hallway" aria-hidden="true"><span class="hall-plant">🪴</span><span class="hall-plant">🪴</span><span class="hall-plant">🪴</span><div class="entrance">ENTRANCE</div></div>
+          <div class="plan-col" id="col-right"></div>
         </div>
-      </div>
-      <div class="floor" id="floor">
-        <div class="light-beam lb1"></div><div class="light-beam lb2"></div>
-        <div class="rug"></div>
-        <div class="plant p1">🪴</div>
-        <div class="plant p2">🌿</div>
-        <div class="water-cooler" aria-hidden="true"><span class="jug"></span><span class="base"></span></div>
         <p id="empty-room" class="empty-room" hidden>The office is empty. Hire a slime!</p>
       </div>
-      <p class="room-hint">Click a slime or its desk to chat · it sits at its desk while you talk</p>
+      <p class="room-hint">Click a slime or desk to chat · 💤 = idle</p>
     </section>
 
     <!-- Chat with the selected slime -->
@@ -62,6 +49,7 @@
             <div class="chat-meta" id="chat-meta"></div>
             <div class="chat-skills" id="chat-skills"></div>
           </div>
+          <button class="btn btn-ghost awake-btn" id="awake-btn" type="button">☀️ Working</button>
           <button class="btn btn-primary" id="render-btn" type="button" hidden>🎬 Render</button>
           <button class="btn btn-ghost" id="edit-slime">Edit</button>
           <button class="btn btn-ghost" id="close-chat" title="Close chat (Esc)" aria-label="Close chat">✕</button>
@@ -108,6 +96,7 @@
         <fieldset><legend>Hat</legend><div class="chips" id="f-hat"></div></fieldset>
         <fieldset><legend>Outfit</legend><div class="chips" id="f-outfit"></div></fieldset>
         <fieldset><legend>Glasses</legend><div class="chips" id="f-glasses"></div></fieldset>
+        <fieldset><legend>Room (department)</legend><div class="chips" id="f-room"></div></fieldset>
         <fieldset><legend>Skills</legend><div class="cards" id="f-skills"></div></fieldset>
         <fieldset><legend>Personality</legend><div class="cards" id="f-personality"></div>
           <textarea id="f-custom" rows="3" maxlength="600" hidden
@@ -122,6 +111,23 @@
         </div>
       </form>
     </div>
+  </div>
+
+  <!-- Room editor -->
+  <div class="modal-backdrop" id="room-modal" hidden>
+    <form class="modal room-modal" id="room-form" role="dialog" aria-modal="true" aria-labelledby="room-title">
+      <h2 id="room-title">New room</h2>
+      <label>Name<input id="room-name" maxlength="30" placeholder="e.g. Editing &amp; Uploading"></label>
+      <fieldset><legend>Sign</legend><div class="chips" id="room-icons"></div></fieldset>
+      <fieldset><legend>Floor</legend><div class="chips" id="room-floors"></div></fieldset>
+      <p class="form-error" id="room-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-danger" id="room-delete" type="button" hidden>Delete</button>
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" id="room-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" type="submit">Save room</button>
+      </div>
+    </form>
   </div>
 
   <!-- Skill suggestions inbox -->

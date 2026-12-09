@@ -23,7 +23,6 @@ app.json.sort_keys = False  # keep options in the order written below
 client = anthropic.Anthropic()
 
 MODEL = "claude-opus-5-5"
-MAX_SLIMES = 12
 DATA_FILE = Path(__file__).parent / "data" / "village.json"
 _lock = threading.Lock()
 
@@ -117,11 +116,80 @@ LOOKS = {
 }
 
 
+# Rooms are departments: slimes that work together share a room.
+FLOORS = {"wood": "Wood", "tile": "Grey tiles", "carpet": "Blue carpet", "studio": "Studio",
+          "green": "Green carpet", "marble": "Marble"}
+ROOM_ICONS = ["👑", "🎬", "📚", "💻", "✂️", "📤", "🎨", "📈", "✍️", "🧪", "💼", "🎧", "📦", "☕"]
+ROOM_PRESETS = {
+    "boss": {"name": "Boss Office", "icon": "👑", "floor": "wood"},
+    "studio": {"name": "Video Studio", "icon": "🎬", "floor": "studio"},
+    "research": {"name": "Research Library", "icon": "📚", "floor": "carpet"},
+    "tech": {"name": "Tech Room", "icon": "💻", "floor": "tile"},
+}
+# Which preset room each skill belongs in, so related slimes end up together.
+SKILL_ROOM = {"chief": "boss", "writer": "studio", "shorts": "studio", "trends": "studio",
+              "captions": "studio", "covers": "studio", "researcher": "research", "reader": "research",
+              "memory": "research", "coder": "tech"}
+ROLE_ROOM = [("code", "tech"), ("research", "research"), ("read", "research"), ("memory", "research"),
+             ("video", "studio"), ("edit", "studio"), ("caption", "studio"), ("trend", "studio"),
+             ("cover", "studio"), ("writ", "studio"), ("chief", "boss"), ("boss", "boss"), ("help", "boss")]
+
+
 # ---------------------------------------------------------------------------
-# Saving the village (a JSON file in data/)
+# Saving the village (a JSON file in data/: slimes and rooms)
 # ---------------------------------------------------------------------------
 
-def clean_slime(raw, slime_id=None):
+def read_file():
+    return json.loads(DATA_FILE.read_text(encoding="utf-8")) if DATA_FILE.exists() else {}
+
+
+def write_file(slimes, rooms):
+    DATA_FILE.parent.mkdir(exist_ok=True)
+    DATA_FILE.write_text(json.dumps({"slimes": slimes, "rooms": rooms}, indent=2), encoding="utf-8")
+
+
+def clean_room(raw, room_id=None):
+    return {
+        "id": room_id or uuid.uuid4().hex[:6],
+        "name": (str(raw.get("name") or "").strip() or "New room")[:30],
+        "icon": raw.get("icon") if raw.get("icon") in ROOM_ICONS else "💼",
+        "floor": raw.get("floor") if raw.get("floor") in FLOORS else "wood",
+    }
+
+
+def load_rooms():
+    raw = read_file()
+    if "rooms" not in raw:  # first time: the four starter departments
+        return [clean_room(v, k) for k, v in ROOM_PRESETS.items()]
+    rooms = [clean_room(r, r.get("id")) for r in raw["rooms"] if isinstance(r, dict)]
+    return rooms or [clean_room(ROOM_PRESETS["boss"], "boss")]
+
+
+def save_rooms(rooms):
+    write_file(load_slimes(), rooms)
+
+
+def ensure_room(rooms, preset_id):
+    """Return a room id for a preset department, creating the room if it's missing."""
+    if any(r["id"] == preset_id for r in rooms):
+        return preset_id
+    rooms.append(clean_room(ROOM_PRESETS[preset_id], preset_id))
+    return preset_id
+
+
+def default_room(raw, rooms):
+    ids = {r["id"] for r in rooms}
+    for k in raw.get("skills") or []:
+        if SKILL_ROOM.get(k) in ids:
+            return SKILL_ROOM[k]
+    role = str(raw.get("role") or "").lower()
+    for word, room in ROLE_ROOM:
+        if word in role and room in ids:
+            return room
+    return rooms[0]["id"]
+
+
+def clean_slime(raw, slime_id=None, rooms=None):
     """Keep only known fields and values, so a bad request can't break the file."""
     slime = {
         "id": slime_id or uuid.uuid4().hex[:8],
@@ -133,25 +201,33 @@ def clean_slime(raw, slime_id=None):
         slime[field] = raw.get(field) if raw.get(field) in allowed else default
     skills = raw.get("skills") if isinstance(raw.get("skills"), list) else []
     slime["skills"] = [k for k in SKILLS if k in skills]
+    rooms = rooms or load_rooms()
+    room = raw.get("room")
+    slime["room"] = room if any(r["id"] == room for r in rooms) else default_room(slime, rooms)
+    slime["awake"] = raw.get("awake") is not False   # idle slimes sleep at their desk
     return slime
 
 
 def load_slimes():
-    if not DATA_FILE.exists():
-        slimes = [clean_slime(s) for s in DEFAULT_SLIMES]
-        save_slimes(slimes)
+    raw = read_file()
+    rooms = load_rooms()
+    if "slimes" not in raw:
+        slimes = [clean_slime(s, rooms=rooms) for s in DEFAULT_SLIMES]
+        write_file(slimes, rooms)
         return slimes
     # Cleaning on load also fills in fields that older saves don't have yet.
-    saved = json.loads(DATA_FILE.read_text(encoding="utf-8"))["slimes"]
+    saved = raw["slimes"]
     for s in saved:
         if "skills" not in s and "research" in str(s.get("role", "")).lower():
             s["skills"] = ["researcher"]
-    return [clean_slime(s, s.get("id")) for s in saved]
+    slimes = [clean_slime(s, s.get("id"), rooms) for s in saved]
+    if "rooms" not in raw:  # older save: write the starter rooms and everyone's room once
+        write_file(slimes, rooms)
+    return slimes
 
 
 def save_slimes(slimes):
-    DATA_FILE.parent.mkdir(exist_ok=True)
-    DATA_FILE.write_text(json.dumps({"slimes": slimes}, indent=2), encoding="utf-8")
+    write_file(slimes, load_rooms())
 
 
 def find_slime(slimes, slime_id):
@@ -201,11 +277,16 @@ def active_skills(slime):
 def skill_prompt(key, slime):
     text = SKILLS[key]["prompt"]
     if key == "chief":
-        others = [s for s in load_slimes() if s["id"] != slime["id"]]
+        everyone = [s for s in load_slimes() if s["id"] != slime["id"]]
+        others = [s for s in everyone if s["awake"]]
         roster = "\n".join(
             f"- {s['name']}: {s['role'] or 'villager'}"
             + (f" (skills: {', '.join(SKILLS[k]['label'] for k in active_skills(s))})" if active_skills(s) else "")
-            for s in others) or "- (nobody else lives here yet)"
+            for s in others) or "- (nobody else is awake right now)"
+        asleep = [s["name"] for s in everyone if not s["awake"]]
+        if asleep:
+            roster += ("\nAsleep (idle, so you can't ask them; the user can wake them with the Working "
+                       "button): " + ", ".join(asleep))
         text = text.replace("{roster}", roster)
     if key == "memory":
         facts = load_memories(slime["id"])
@@ -225,11 +306,13 @@ def index():
 @app.get("/api/village")
 def village():
     with _lock:
-        slimes = load_slimes()
+        slimes, rooms = load_slimes(), load_rooms()
     personalities = {k: {"label": v["label"], "blurb": v["blurb"]} for k, v in PERSONALITIES.items()}
     return jsonify({
         "slimes": slimes,
-        "max_slimes": MAX_SLIMES,
+        "rooms": rooms,
+        "floors": FLOORS,
+        "room_icons": ROOM_ICONS,
         "options": {"colors": COLORS, "ears": EARS, "wings": WINGS, "patterns": PATTERNS,
                     "hats": HATS, "outfits": OUTFITS, "glasses": GLASSES, "personalities": personalities,
                     "skills": {k: {"label": SKILLS[k]["label"], "icon": SKILLS[k]["icon"],
@@ -241,8 +324,6 @@ def village():
 def create_slime():
     with _lock:
         slimes = load_slimes()
-        if len(slimes) >= MAX_SLIMES:
-            return jsonify({"error": f"The village is full ({MAX_SLIMES} slimes)."}), 400
         slime = clean_slime(request.get_json(force=True) or {})
         slimes.append(slime)
         save_slimes(slimes)
@@ -260,6 +341,40 @@ def update_slime(slime_id):
         slimes[slimes.index(old)] = slime
         save_slimes(slimes)
     return jsonify(slime)
+
+
+@app.post("/api/rooms")
+def create_room():
+    with _lock:
+        rooms = load_rooms()
+        room = clean_room(request.get_json(force=True) or {})
+        rooms.append(room)
+        save_rooms(rooms)
+    return jsonify(room)
+
+
+@app.put("/api/rooms/<room_id>")
+def update_room(room_id):
+    with _lock:
+        rooms = load_rooms()
+        i = next((i for i, r in enumerate(rooms) if r["id"] == room_id), None)
+        if i is None:
+            return jsonify({"error": "No such room."}), 404
+        rooms[i] = clean_room(request.get_json(force=True) or {}, room_id)
+        save_rooms(rooms)
+    return jsonify(rooms[i])
+
+
+@app.delete("/api/rooms/<room_id>")
+def delete_room(room_id):
+    with _lock:
+        rooms = load_rooms()
+        if any(s["room"] == room_id for s in load_slimes()):
+            return jsonify({"error": "Move this room's slimes to another room first."}), 400
+        if len(rooms) <= 1:
+            return jsonify({"error": "The office needs at least one room."}), 400
+        save_rooms([r for r in rooms if r["id"] != room_id])
+    return jsonify({"ok": True})
 
 
 @app.delete("/api/slimes/<slime_id>")
@@ -402,6 +517,9 @@ def run_client_tool(slime, block, sources, files):
                            if s["name"].lower() == name.lower() and s["id"] != slime["id"]), None)
         if not helper or not task:
             return f"No villager called {name!r}. Use an exact name from the list."
+        if not helper["awake"]:
+            return (f"{helper['name']} is asleep (idle). Do it without them, or tell the user they can "
+                    f"wake {helper['name']} with the Working button.")
         yield "status", f"Asking {helper['name']}: {task}"[:120]
         answer = []
         for kind, value in run_slime(helper, [{"role": "user", "content": task}], sources, files,
@@ -559,25 +677,22 @@ def add_liked():
         votes = load_votes()
         added = [sid for sid, v in votes.items() if v == "liked" and sid in ready]
         # Every new skill brings its own new slime into the village.
-        slimes = load_slimes()
-        newcomers, no_room = [], []
+        slimes, rooms = load_slimes(), load_rooms()
+        newcomers = []
         for key, sk in SKILLS.items():
             if sk["suggestion"] not in added or not sk.get("slime"):
                 continue
-            if len(slimes) >= MAX_SLIMES:
-                no_room.append(sk["slime"]["name"])
-                added.remove(sk["suggestion"])  # stays "liked", so Add can try again later
-                continue
-            slime = clean_slime({**sk["slime"], "skills": [key]})
+            room = ensure_room(rooms, SKILL_ROOM[key]) if key in SKILL_ROOM else rooms[0]["id"]
+            slime = clean_slime({**sk["slime"], "skills": [key], "room": room}, rooms=rooms)
             slimes.append(slime)
             newcomers.append(slime["name"])
-        save_slimes(slimes)
+        write_file(slimes, rooms)
         for sid in added:
             votes[sid] = "added"
         VOTES_FILE.parent.mkdir(exist_ok=True)
         VOTES_FILE.write_text(json.dumps(votes, indent=2), encoding="utf-8")
     waiting = [sid for sid, v in votes.items() if v == "liked"]  # liked, but not built yet
-    return jsonify({"added": added, "newcomers": newcomers, "no_room": no_room, "waiting": waiting})
+    return jsonify({"added": added, "newcomers": newcomers, "no_room": [], "waiting": waiting})
 
 
 # ---------------------------------------------------------------------------

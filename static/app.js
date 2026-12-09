@@ -5,7 +5,6 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const pickKey = (obj) => { const k = Object.keys(obj); return k[Math.floor(Math.random() * k.length)]; };
 
 let OPTIONS = null;      // colours, hats, outfits, glasses, personalities (from the server)
-let MAX_SLIMES = 12;
 let slimes = [];
 const chats = {};        // slime id -> [{role, content, pending?, error?}]
 const busy = new Set();  // slimes currently answering
@@ -23,8 +22,9 @@ const bySlimeId = (id) => slimes.find((s) => s.id === id);
 async function loadVillage() {
   const data = await (await fetch("/api/village")).json();
   OPTIONS = data.options;
-  MAX_SLIMES = data.max_slimes;
   slimes = data.slimes;
+  ROOMS = data.rooms;
+  OFFICE = data;
 }
 
 async function init() {
@@ -36,70 +36,120 @@ async function init() {
   requestAnimationFrame(tick);
 }
 
-// ---------------------------------------------------------------- room
+// ---------------------------------------------------------------- office floor plan
+// The office is a floor plan of rooms (departments) on both sides of a hallway.
+// Each room holds the desks of its slimes; slimes walk around inside their room.
+// Positions are in px inside the room; a thing's (x, y) is its bottom-centre.
+
+const WALL_H = 46;        // the room's back wall strip
+const CELL_W = 108;       // room for one desk across
+const ROW_H = 104;        // one row of desks, with the aisle under it
+const DESK_DROP = 84;     // desk bottom, from the top of its row
+const LOUNGE_H = 84;      // open floor at the front of the room
+const PAD = 14;
+const SEAT_DX = 11, SEAT_UP = 17;   // where a slime sits, relative to its desk
+
+const LOUNGE_DECOR = {
+  wood: ["🛋️", "🪴"], tile: ["🖨️", "🗄️", "🪴"], carpet: ["🛋️", "📚", "🪴"],
+  studio: ["🎥", "💡", "🪴"], green: ["☕", "🪴"], marble: ["🗿", "🪴"],
+};
+const WALL_DECOR = {
+  wood: ["🖼️", "🗄️", "🏆"], tile: ["🖥️", "📊", "🖥️"], carpet: ["📚", "📚", "🕯️"],
+  studio: ["🔴 ON AIR", "🎞️"], green: ["🖼️", "🌤️"], marble: ["🖼️", "⏰"],
+};
+
+let ROOMS = [];
+let OFFICE = { floors: {}, room_icons: [] };
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const roomEls = {};       // room id -> room element
+const layouts = {};       // room id -> {w, h, cols, cellW, rows, loungeTop}
+
+function roomOf(s) { return roomEls[s.room] ? s.room : ROOMS[0]?.id; }
+const slimesIn = (roomId) => slimes.filter((s) => roomOf(s) === roomId);
 
 function renderRoom() {
-  const floor = $("#floor");
+  // Rooms: alternate left and right of the hallway.
+  for (const id of Object.keys(roomEls)) {
+    if (!ROOMS.find((r) => r.id === id)) { roomEls[id].remove(); delete roomEls[id]; }
+  }
+  ROOMS.forEach((r, i) => {
+    let el = roomEls[r.id];
+    if (!el) {
+      el = document.createElement("div");
+      el.innerHTML = `<div class="room-wall"><span class="room-sign"></span><span class="wall-decor"></span>
+        <span class="room-tools">
+          <button type="button" class="room-tool" data-act="sleep" title="Put everyone in this room to sleep">💤</button>
+          <button type="button" class="room-tool" data-act="wake" title="Wake everyone in this room">☀️</button>
+          <button type="button" class="room-tool" data-act="edit" title="Edit room">✏️</button>
+        </span></div>
+        <div class="room-door"></div><div class="lounge-decor"></div>`;
+      el.querySelector(".room-tools").addEventListener("click", (e) => {
+        const act = e.target.closest("[data-act]")?.dataset.act;
+        if (act === "edit") openRoomEditor(r.id);
+        else if (act) setRoomAwake(r.id, act === "wake");
+      });
+      roomEls[r.id] = el;
+    }
+    el.className = `room-box floor-${r.floor} ${i % 2 ? "side-right" : "side-left"}`;
+    el.querySelector(".room-sign").textContent = `${r.icon} ${r.name}`;
+    el.querySelector(".wall-decor").textContent = (WALL_DECOR[r.floor] || []).join("  ");
+    el.querySelector(".lounge-decor").innerHTML = (LOUNGE_DECOR[r.floor] || []).map((d) => `<span>${d}</span>`).join("");
+  });
+  for (const [sel, side] of [["#col-left", 0], ["#col-right", 1]]) {
+    const want = ROOMS.filter((_, i) => i % 2 === side).map((r) => roomEls[r.id]);
+    const col = $(sel);
+    if (want.some((el, i) => col.children[i] !== el) || col.children.length !== want.length) col.replaceChildren(...want);
+  }
+
+  for (const r of ROOMS) layoutRoom(r);
+
+  // Slimes and desks
   for (const id of Object.keys(els)) {
     if (!bySlimeId(id)) { els[id].remove(); delete els[id]; }
   }
   for (const id of Object.keys(desks)) {
     if (!bySlimeId(id)) { desks[id].desk.remove(); desks[id].chair.remove(); delete desks[id]; seated.delete(id); }
   }
-  slimes.forEach((s, i) => renderDesk(s, i));
-  for (const s of slimes) {
-    let el = els[s.id];
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "slime";
-      el.innerHTML = `<div class="bubble"></div><div class="figure"><div class="shadow"></div><div class="body"><div class="flip"></div></div></div><div class="tag"></div>`;
-      el.addEventListener("click", () => selectSlime(s.id));
-      floor.appendChild(el);
-      els[s.id] = el;
-      el._mode = "idle";
-      el._path = [];
-      const lane = pick(LANES);
-      setPos(el, rand(8, 92), lane + rand(-2, 2));
-      el._next = performance.now() + rand(500, 4000);
-    }
-    el.querySelector(".flip").innerHTML = draw(s);
-    el.querySelector(".tag").textContent = skillIcons(s) + s.name;
-    el.title = `${s.name}${s.role ? " · " + s.role : ""}`;
-    el.classList.toggle("selected", s.id === selectedId);
-    if (el._mode === "seated") snapToSeat(s.id);   // desks can move when slimes come and go
-  }
+  for (const r of ROOMS) slimesIn(r.id).forEach((s, i) => renderDesk(s, r.id, i));
+  for (const s of slimes) renderSlime(s);
+
   $("#empty-room").hidden = slimes.length > 0;
-  $("#count").textContent = `${slimes.length} / ${MAX_SLIMES} slimes`;
-  $("#new-slime").disabled = slimes.length >= MAX_SLIMES;
+  const working = slimes.filter((s) => s.awake).length;
+  $("#count").textContent = `${slimes.length} slimes · ${working} working`;
 }
 
-// Things further back (higher up the floor) are drawn smaller and behind.
-// Each depth has three layers: chair (0), slime (1), desk (2).
-const depthAt = (y) => 1 - y / 100 * 0.75;
-const pick = (list) => list[Math.floor(Math.random() * list.length)];
+function layoutRoom(r) {
+  const el = roomEls[r.id];
+  const n = slimesIn(r.id).length;
+  const w = el.clientWidth || 300;
+  const cols = Math.max(1, Math.floor((w - PAD * 2) / CELL_W));
+  const rows = Math.ceil(n / cols);
+  const loungeTop = WALL_H + 8 + rows * ROW_H;
+  const h = loungeTop + LOUNGE_H;
+  el.style.height = h + "px";
+  layouts[r.id] = { w, h, cols, cellW: (w - PAD * 2) / cols, rows, loungeTop };
+  el.querySelector(".room-door").style.top = (loungeTop + 18) + "px";
+}
 
+function deskSpot(roomId, i) {
+  const L = layouts[roomId];
+  const col = i % L.cols, row = Math.floor(i / L.cols);
+  return { x: PAD + L.cellW * (col + 0.5), y: WALL_H + 8 + row * ROW_H + DESK_DROP };
+}
+
+// Put an element's bottom-centre at (x, y) inside its room; lower = in front.
 function place(el, x, y, layer = 1, depthY = y) {
-  const d = depthAt(depthY);
-  el.style.left = x + "%";
-  el.style.bottom = y + "%";
-  el.style.setProperty("--depth", d.toFixed(3));
-  el.style.zIndex = String((100 - Math.round(depthY)) * 3 + layer);
+  el.style.left = x + "px";
+  el.style.top = y + "px";
+  el.style.zIndex = String(Math.round(depthY) * 3 + layer);
 }
 
 function setPos(el, x, y, depthY = y) {
-  el._x = x; el._y = y; el._depthY = depthY;
+  el._x = x; el._y = y;
   place(el, x, y, 1, depthY);
 }
 
-// ---------------------------------------------------------------- desks
-
-// Up to 12 desks: 3 rows of 4, front row first.
-function deskSpot(i) {
-  return { x: 14 + (i % 4) * 24, y: [9, 35, 61][Math.floor(i / 4)] ?? 61 };
-}
-const SEAT_DX = 19, SEAT_DY = 21;   // where a slime sits, in px from its desk's anchor
-
-function renderDesk(s, i) {
+function renderDesk(s, roomId, i) {
   let d = desks[s.id];
   if (!d) {
     const chair = document.createElement("div");
@@ -108,102 +158,126 @@ function renderDesk(s, i) {
     const desk = document.createElement("div");
     desk.className = "desk";
     desk.innerHTML = deskSVG() + `<div class="desk-sign"><b></b><span></span></div>`;
-    for (const part of [chair, desk]) {
-      part.addEventListener("click", () => selectSlime(s.id));
-      $("#floor").appendChild(part);
-    }
+    desk.addEventListener("click", () => selectSlime(s.id));
     desk.tabIndex = 0;
     desk.setAttribute("role", "button");
     desk.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectSlime(s.id); } });
     d = desks[s.id] = { desk, chair };
   }
-  const spot = deskSpot(i);
+  const room = roomEls[roomId];
+  if (d.desk.parentElement !== room) room.append(d.chair, d.desk);
+  const spot = deskSpot(roomId, i);
   place(d.chair, spot.x, spot.y, 0);
   place(d.desk, spot.x, spot.y, 2);
+  d.spot = spot;
   d.desk.querySelector("b").textContent = s.role || "Villager";
   d.desk.querySelector("span").textContent = s.name;
   d.desk.title = `${s.name}'s desk: click to chat`;
   d.desk.setAttribute("aria-label", d.desk.title);
   d.desk.classList.toggle("selected", s.id === selectedId);
-  d.desk.classList.toggle("in-use", seated.has(s.id));
+  d.desk.classList.toggle("in-use", seated.has(s.id) && s.awake);
   d.desk.classList.toggle("working", busy.has(s.id) || rendering.has(s.id));
+  d.desk.classList.toggle("sleeping", !s.awake);
 }
 
-// The seat, as a floor position (the px offset turned into % of the floor).
+function renderSlime(s) {
+  const room = roomEls[roomOf(s)];
+  let el = els[s.id];
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "slime";
+    el.innerHTML = `<div class="bubble"></div><span class="zzz" aria-hidden="true">z<small>z</small></span><div class="figure"><div class="shadow"></div><div class="body"><div class="flip"></div></div></div><div class="tag"></div>`;
+    el.addEventListener("click", () => selectSlime(s.id));
+    els[s.id] = el;
+    el._mode = "idle";
+    el._path = [];
+    el._next = performance.now() + rand(500, 4000);
+  }
+  if (el.parentElement !== room) {          // new, or moved to another room
+    room.appendChild(el);
+    el._mode = "idle"; el._path = [];
+    if (seated.has(s.id)) { seated.delete(s.id); el.classList.remove("seated"); }
+    const L = layouts[roomOf(s)];
+    setPos(el, rand(PAD + 20, L.w - PAD - 20), rand(L.loungeTop + 34, L.h - 12));
+  }
+  el.querySelector(".flip").innerHTML = draw(s);
+  el.querySelector(".tag").textContent = skillIcons(s) + s.name;
+  el.title = `${s.name}${s.role ? " · " + s.role : ""}${s.awake ? "" : " (asleep)"}`;
+  el.classList.toggle("selected", s.id === selectedId);
+  if (el._mode === "seated") snapToSeat(s.id);   // desks move when slimes come and go
+  if (!el._started) {                             // first draw: sleepers start at their desk
+    el._started = true;
+    if (!s.awake) { seated.add(s.id); snapToSeat(s.id); el._mode = "seated"; el.classList.add("seated", "asleep"); }
+  }
+}
+
 function seatOf(id) {
-  const spot = deskSpot(slimes.findIndex((s) => s.id === id));
-  const floor = $("#floor");
-  const d = depthAt(spot.y);
-  return {
-    x: spot.x + SEAT_DX * d / floor.clientWidth * 100,
-    y: spot.y + SEAT_DY * d / floor.clientHeight * 100,
-    depthY: spot.y,
-  };
+  const spot = desks[id].spot;
+  return { x: spot.x + SEAT_DX, y: spot.y - SEAT_UP, depthY: spot.y };
 }
 
 function snapToSeat(id) {
-  const el = els[id];
   const seat = seatOf(id);
-  setPos(el, seat.x, seat.y, seat.depthY);
+  setPos(els[id], seat.x, seat.y, seat.depthY);
 }
 
 // ---------------------------------------------------------------- walking
-// Slimes walk at a steady pace along the aisles between desk rows, face the
-// way they're going, pause, and now and then visit something or someone.
+// Slimes walk at a steady pace, turn to face where they're going, use the gaps
+// between desks to change rows, pause, and sometimes visit things or each other.
 
-const LANES = [2, 22, 48, 72];          // aisle heights (% up the floor)
-const WALK_SPEED = 70;                  // px per second at the front of the room
-const nearestLane = (y) => LANES.reduce((a, b) => (Math.abs(b - y) < Math.abs(a - y) ? b : a));
+const WALK_SPEED = 46;     // px per second
 
-// An L-shaped route: into the nearest aisle, along it, then up or down to the goal.
-function routeTo(el, x, y, depthY = y) {
-  const lane = nearestLane(el._y);
-  const path = [];
-  if (Math.abs(el._y - lane) > 1.5 && Math.abs(el._y - y) > 1.5) path.push({ x: el._x, y: lane });
-  if (Math.abs(el._x - x) > 1) path.push({ x, y: path.length ? lane : el._y });
-  path.push({ x, y, depthY });
-  return path;
+// Gaps between desk columns, where a slime can walk between rows.
+function gapsOf(roomId) {
+  const L = layouts[roomId];
+  const gaps = [];
+  for (let k = 0; k <= L.cols; k++) gaps.push(Math.min(L.w - PAD - 6, Math.max(PAD + 6, PAD + L.cellW * k)));
+  return gaps;
 }
 
-function walk(el, x, y, onArrive, depthY) {
-  el._path = routeTo(el, x, y, depthY);
+function routeTo(el, roomId, x, y, depthY = y) {
+  if (Math.abs(el._y - y) < 3) return [{ x, y, depthY }];
+  const gaps = gapsOf(roomId);
+  const gx = gaps.reduce((a, b) => (Math.abs(b - el._x) + Math.abs(b - x) < Math.abs(a - el._x) + Math.abs(a - x) ? b : a));
+  return [{ x: gx, y: el._y }, { x: gx, y }, { x, y, depthY }];
+}
+
+function walk(el, roomId, x, y, onArrive, depthY) {
+  el._path = routeTo(el, roomId, x, y, depthY);
   el._onArrive = onArrive || null;
   if (el._mode !== "toSeat") el._mode = "walk";
   el.classList.add("walking");
 }
 
-// Walk a slime to its desk and sit down.
+// Walk to the desk and sit (and fall asleep there if idle).
 function sitAt(id) {
-  const el = els[id];
-  if (!el) return;
+  const el = els[id], s = bySlimeId(id);
+  if (!el || !s) return;
   seated.add(id);
-  el.classList.remove("seated");
+  el.classList.remove("seated", "asleep");
   const seat = seatOf(id);
   el._mode = "toSeat";
   el.classList.add("hurry");
-  walk(el, seat.x, seat.y, () => {
-    el.classList.remove("hurry");
+  walk(el, roomOf(s), seat.x, seat.y, () => {
+    el.classList.remove("hurry", "walking");
     el._mode = "seated";
     el.classList.add("seated");
+    el.classList.toggle("asleep", !bySlimeId(id)?.awake);
     setFacing(el, 1);
   }, seat.depthY);
 }
 
 function standUp(id) {
-  const el = els[id];
+  const el = els[id], s = bySlimeId(id);
   seated.delete(id);
-  if (!el) return;
-  el.classList.remove("seated", "hurry");
+  if (!el || !s) return;
+  el.classList.remove("seated", "hurry", "asleep");
   el._mode = "idle";
-  // Step out into the aisle in front of the desk.
-  const spot = deskSpot(slimes.findIndex((s) => s.id === id));
-  setPos(el, el._x, spot.y + 1);
-  walk(el, el._x + rand(-6, 6), nearestLane(spot.y - 8), () => idleFor(el, 1500, 4000));
+  const L = layouts[roomOf(s)];
+  walk(el, roomOf(s), el._x + rand(-30, 30), rand(L.loungeTop + 34, L.h - 12), () => idleFor(el, 1500, 4000));
 }
 
-function setFacing(el, dir) {
-  el.classList.toggle("facing-left", dir < 0);
-}
+function setFacing(el, dir) { el.classList.toggle("facing-left", dir < 0); }
 
 function idleFor(el, min, max) {
   el._mode = "idle";
@@ -211,78 +285,68 @@ function idleFor(el, min, max) {
   el._next = performance.now() + rand(min, max);
 }
 
-// Somewhere to go when there's nothing to do.
-const SPOTS = [
-  { x: 5, y: 66, say: ["💧 *sip*", "Hydration break!", "💧"] },        // water cooler
-  { x: 94, y: 68, say: ["🌿 hello plant", "*waters plant*", "🌱"] },     // plant
-  { x: 16, y: 74, say: ["☀️ nice view", "*looks outside*", "☁️"] },      // under the windows
-  { x: 38, y: 74, say: ["What a day ☀️", "🏙️"] },
-];
 const SMALL_TALK = [["Hey!", "Hi! 😄"], ["Coffee?", "Always ☕"], ["Nice hat!", "Thanks ✨"],
   ["Busy day?", "Very! 💼"], ["Did you see that?", "Wow 👀"], ["High five!", "✋"]];
+const LOUNGE_SAY = ["*stretches*", "☕ break", "🌿", "*hums*", "✨"];
 
 function chooseNext(id, el, now) {
+  const s = bySlimeId(id);
+  const roomId = roomOf(s);
+  const L = layouts[roomId];
   const roll = Math.random();
-  if (roll < 0.18) {
-    // Go say hi to another slime that's free.
-    const others = Object.entries(els).filter(([oid, o]) => oid !== id && o._mode === "idle" && !seated.has(oid));
+  if (roll < 0.2) {
+    const others = slimesIn(roomId).filter((o) => o.id !== id && els[o.id]?._mode === "idle" && !seated.has(o.id));
     if (others.length) {
-      const [oid, other] = pick(others);
-      other._next = now + 9000;                 // wait for me
+      const o = pick(others), other = els[o.id];
+      other._next = now + 9000;
       const side = el._x < other._x ? -1 : 1;
-      walk(el, Math.min(95, Math.max(5, other._x + side * 7)), other._y, () => {
-        setFacing(el, -side);
-        setFacing(other, side);
+      walk(el, roomId, Math.min(L.w - PAD - 20, Math.max(PAD + 20, other._x + side * 44)), other._y, () => {
+        setFacing(el, -side); setFacing(other, side);
         const [a, b] = pick(SMALL_TALK);
         showBubble(id, a, 2200);
-        setTimeout(() => showBubble(oid, b, 2200), 900);
+        setTimeout(() => showBubble(o.id, b, 2200), 900);
         idleFor(el, 3500, 6000);
         other._next = performance.now() + rand(3000, 5000);
       });
       return;
     }
   }
-  if (roll < 0.38) {
-    const spot = pick(SPOTS);
-    walk(el, spot.x + rand(-2, 2), spot.y, () => {
-      showBubble(id, pick(spot.say), 2000);
-      idleFor(el, 2500, 6000);
-    });
-    return;
-  }
-  if (roll < 0.45) {
-    // A happy little hop on the spot.
+  if (roll < 0.3) {
     el.classList.add("jump");
     setTimeout(() => el.classList.remove("jump"), 700);
     idleFor(el, 2000, 5000);
     return;
   }
-  if (roll < 0.55) {
-    setFacing(el, el.classList.contains("facing-left") ? 1 : -1);   // look around
+  if (roll < 0.42) {
+    setFacing(el, el.classList.contains("facing-left") ? 1 : -1);
     idleFor(el, 1500, 3500);
     return;
   }
-  // Stroll somewhere along an aisle.
-  const lane = Math.random() < 0.6 ? nearestLane(el._y) : pick(LANES);
-  walk(el, rand(6, 94), lane + rand(-1.5, 1.5), () => idleFor(el, 2500, 8000));
+  // Stroll: mostly around the open floor, sometimes along an aisle between desks.
+  let y;
+  if (L.rows && Math.random() < 0.35) y = deskSpotRowAisle(roomId, Math.floor(Math.random() * L.rows));
+  else y = rand(L.loungeTop + 34, L.h - 12);
+  walk(el, roomId, rand(PAD + 20, L.w - PAD - 20), y, () => {
+    if (Math.random() < 0.25) showBubble(id, pick(LOUNGE_SAY), 1800);
+    idleFor(el, 2500, 8000);
+  });
 }
+
+const deskSpotRowAisle = (roomId, row) => WALL_H + 8 + row * ROW_H + DESK_DROP + 14;
 
 let lastFrame = performance.now();
 function tick(now) {
   const dt = Math.min(0.05, (now - lastFrame) / 1000);
   lastFrame = now;
-  const floor = $("#floor");
-  const W = floor.clientWidth, H = floor.clientHeight;
   for (const [id, el] of Object.entries(els)) {
-    if (el._mode === "walk" || el._mode === "toSeat") {
+    const mode = el._mode;
+    if (mode === "walk" || mode === "toSeat") {
       const target = el._path[0];
       if (!target) continue;
-      const hurry = el._mode === "toSeat" ? 3.5 : 1;          // called to the desk: hurry!
-      const step = WALK_SPEED * hurry * depthAt(el._y) * dt;  // further back = smaller steps
-      const dxPx = (target.x - el._x) / 100 * W;
-      const dyPx = (target.y - el._y) / 100 * H;
-      const dist = Math.hypot(dxPx, dyPx);
-      if (Math.abs(dxPx) > 0.5) setFacing(el, Math.sign(dxPx));
+      const step = WALK_SPEED * (mode === "toSeat" ? 3 : 1) * dt;
+      const dx = target.x - el._x, dy = target.y - el._y;
+      const dist = Math.hypot(dx, dy);
+      if (Math.abs(dx) > 0.5) setFacing(el, Math.sign(dx));
       if (dist <= step) {
         el._path.shift();
         setPos(el, target.x, target.y, el._path.length ? target.y : (target.depthY ?? target.y));
@@ -291,27 +355,48 @@ function tick(now) {
           const done = el._onArrive;
           el._onArrive = null;
           if (el._mode === "walk") el._mode = "idle";
-          if (done) done();
-          else idleFor(el, 2500, 7000);
+          if (done) done(); else idleFor(el, 2500, 7000);
         }
       } else {
-        setPos(el, el._x + dxPx / dist * step / W * 100, el._y + dyPx / dist * step / H * 100);
+        setPos(el, el._x + dx / dist * step, el._y + dy / dist * step);
       }
-    } else if (el._mode === "idle" && !busy.has(id) && !seated.has(id) && now >= el._next) {
+    } else if (mode === "idle" && !seated.has(id) && now >= el._next) {
       chooseNext(id, el, now);
     }
   }
   requestAnimationFrame(tick);
 }
 
-// Seat whoever should be at work, and let everyone else get up.
+// Who should be at their desk: the slime you're chatting with, anyone working on
+// something, and every idle (sleeping) slime.
 function syncSeats() {
   for (const s of slimes) {
-    const atWork = s.id === selectedId || busy.has(s.id) || rendering.has(s.id);
-    if (atWork && !seated.has(s.id)) sitAt(s.id);
-    else if (!atWork && seated.has(s.id)) standUp(s.id);
+    const atDesk = s.id === selectedId || busy.has(s.id) || rendering.has(s.id) || !s.awake;
+    const el = els[s.id];
+    if (atDesk && !seated.has(s.id)) sitAt(s.id);
+    else if (!atDesk && seated.has(s.id)) standUp(s.id);
+    else if (atDesk && el?._mode === "seated") el.classList.toggle("asleep", !s.awake);
   }
   renderRoom();
+}
+
+// ---------------------------------------------------------------- working / idle
+
+async function setAwake(id, awake) {
+  const s = bySlimeId(id);
+  if (!s || s.awake === awake) return;
+  s.awake = awake;
+  syncSeats();
+  if (selectedId === id) renderChat();
+  showBubble(id, awake ? "I'm up! ☀️" : "Zzz… 💤", 1800);
+  await fetch(`/api/slimes/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(s) });
+}
+
+async function setRoomAwake(roomId, awake) {
+  for (const s of slimesIn(roomId)) {
+    if (busy.has(s.id) || rendering.has(s.id)) continue;   // don't nap mid-job
+    await setAwake(s.id, awake);
+  }
 }
 
 function showBubble(id, text, ms) {
@@ -322,6 +407,60 @@ function showBubble(id, text, ms) {
   b.textContent = text;
   b.classList.add("show");
   if (ms) b._t = setTimeout(() => b.classList.remove("show"), ms);
+}
+
+// ---------------------------------------------------------------- rooms editor
+
+let roomDraft = null;
+
+function openRoomEditor(roomId) {
+  const r = ROOMS.find((x) => x.id === roomId);
+  roomDraft = r ? { ...r } : { name: "", icon: "✂️", floor: "marble" };
+  $("#room-title").textContent = r ? `Edit ${r.name}` : "New room";
+  $("#room-name").value = roomDraft.name;
+  $("#room-icons").innerHTML = OFFICE.room_icons.map((ic) => `<button type="button" class="chip" data-key="${ic}">${ic}</button>`).join("");
+  $("#room-floors").innerHTML = Object.entries(OFFICE.floors).map(([k, label]) =>
+    `<button type="button" class="chip floor-chip floor-${k}" data-key="${k}">${label}</button>`).join("");
+  const count = r ? slimesIn(r.id).length : 0;
+  $("#room-delete").hidden = !r;
+  $("#room-delete").disabled = count > 0 || ROOMS.length <= 1;
+  $("#room-delete").title = count ? "Move this room's slimes to another room first" : "";
+  $("#room-error").hidden = true;
+  syncRoomEditor();
+  $("#room-modal").hidden = false;
+  $("#room-name").focus();
+}
+
+function syncRoomEditor() {
+  for (const b of document.querySelectorAll("#room-icons [data-key]")) b.classList.toggle("active", b.dataset.key === roomDraft.icon);
+  for (const b of document.querySelectorAll("#room-floors [data-key]")) b.classList.toggle("active", b.dataset.key === roomDraft.floor);
+}
+
+async function saveRoom(e) {
+  e.preventDefault();
+  roomDraft.name = $("#room-name").value.trim() || "New room";
+  const res = await fetch(roomDraft.id ? `/api/rooms/${roomDraft.id}` : "/api/rooms", {
+    method: roomDraft.id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(roomDraft),
+  });
+  const room = await res.json();
+  if (!res.ok) { $("#room-error").textContent = room.error; $("#room-error").hidden = false; return; }
+  const i = ROOMS.findIndex((x) => x.id === room.id);
+  if (i >= 0) ROOMS[i] = room; else ROOMS.push(room);
+  $("#room-modal").hidden = true;
+  buildRoomChips();
+  renderRoom();
+  roomEls[room.id]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function deleteRoom() {
+  if (!roomDraft?.id || !confirm(`Delete the room "${roomDraft.name}"?`)) return;
+  const res = await fetch(`/api/rooms/${roomDraft.id}`, { method: "DELETE" });
+  const data = await res.json();
+  if (!res.ok) { $("#room-error").textContent = data.error; $("#room-error").hidden = false; return; }
+  ROOMS = ROOMS.filter((x) => x.id !== roomDraft.id);
+  $("#room-modal").hidden = true;
+  buildRoomChips();
+  renderRoom();
 }
 
 // ---------------------------------------------------------------- chat
@@ -354,6 +493,9 @@ function renderChat() {
   $("#chat-meta").textContent = [s.role || "Villager", persona].join(" · ");
   $("#chat-attach").hidden = !hasSkill(s, "reader");
   $("#render-btn").hidden = !hasSkill(s, "shorts");
+  $("#awake-btn").textContent = s.awake ? "☀️ Working" : "💤 Idle";
+  $("#awake-btn").classList.toggle("is-idle", !s.awake);
+  $("#awake-btn").title = s.awake ? "Working: click to put to sleep (idle)" : "Idle (asleep): click to wake up";
   if (!hasSkill(s, "shorts")) $("#render-panel").hidden = true;
   renderPendingFiles();
   $("#chat-skills").innerHTML = (s.skills || []).map((k) => {
@@ -518,6 +660,7 @@ async function sendMessage(e) {
   const history = msgs.filter((m) => !m.pending && !m.error && m.role !== "render")
     .map(({ role, content, attachments }) => (attachments ? { role, content, attachments } : { role, content }));
 
+  if (!s.awake) await setAwake(id, true);
   busy.add(id);
   syncSeats();
   els[id]?.classList.add("thinking");
@@ -586,7 +729,8 @@ function randomSlime() {
     ears: pickKey(OPTIONS.ears), wings: sometimes("wings", 0.4), pattern: sometimes("pattern", 0.5),
     hat: sometimes("hat", 0.5), outfit: sometimes("outfit", 0.5), glasses: sometimes("glasses", 0.35),
     personality: pickKey(Object.fromEntries(Object.entries(OPTIONS.personalities).filter(([k]) => k !== "custom"))),
-    custom_personality: "", skills: [],
+    custom_personality: "", skills: [], awake: true,
+    room: ROOMS.find((r) => r.id === bySlimeId(selectedId)?.room)?.id || ROOMS[0]?.id,
   };
 }
 
@@ -599,6 +743,13 @@ function buildCreatorOptions() {
       `<button type="button" class="chip" data-key="${k}">${label}</button>`).join("");
   }
   buildSkillCards();
+  buildRoomChips();
+  $("#f-room").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-key]");
+    if (!btn) return;
+    draft.room = btn.dataset.key;
+    syncCreator(false);
+  });
   $("#f-skills").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-key]");
     if (!btn) return;
@@ -622,6 +773,10 @@ function buildCreatorOptions() {
   $("#f-name").addEventListener("input", (e) => { draft.name = e.target.value; syncCreator(false); });
   $("#f-role").addEventListener("input", (e) => { draft.role = e.target.value; });
   $("#f-custom").addEventListener("input", (e) => { draft.custom_personality = e.target.value; });
+}
+
+function buildRoomChips() {
+  $("#f-room").innerHTML = ROOMS.map((r) => `<button type="button" class="chip" data-key="${r.id}">${r.icon} ${r.name}</button>`).join("");
 }
 
 function buildSkillCards() {
@@ -654,6 +809,7 @@ function syncCreator(syncInputs = true) {
       b.classList.toggle("active", b.dataset.key === draft[field]);
     }
   }
+  for (const b of document.querySelectorAll("#f-room [data-key]")) b.classList.toggle("active", b.dataset.key === draft.room);
   for (const b of document.querySelectorAll("#f-skills [data-key]")) {
     const on = (draft.skills || []).includes(b.dataset.key);
     b.classList.toggle("active", on);
@@ -905,10 +1061,36 @@ $("#new-slime").addEventListener("click", () => openCreator());
 $("#edit-slime").addEventListener("click", () => openCreator(selectedId));
 $("#close-chat").addEventListener("click", closeChat);
 $("#render-btn").addEventListener("click", openRenderPanel);
+$("#awake-btn").addEventListener("click", () => { const s = bySlimeId(selectedId); if (s) setAwake(s.id, !s.awake); });
+$("#new-room").addEventListener("click", () => openRoomEditor(null));
+$("#room-form").addEventListener("submit", saveRoom);
+$("#room-cancel").addEventListener("click", () => { $("#room-modal").hidden = true; });
+$("#room-delete").addEventListener("click", deleteRoom);
+$("#room-modal").addEventListener("click", (e) => { if (e.target.id === "room-modal") $("#room-modal").hidden = true; });
+for (const [sel, key] of [["#room-icons", "icon"], ["#room-floors", "floor"]]) {
+  $(sel).addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-key]");
+    if (btn) { roomDraft[key] = btn.dataset.key; syncRoomEditor(); }
+  });
+}
+let resizeT;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeT);
+  resizeT = setTimeout(() => {
+    renderRoom();
+    for (const s of slimes) {          // keep walkers inside their (possibly narrower) room
+      const el = els[s.id], L = layouts[roomOf(s)];
+      if (el && el._mode !== "seated" && el._mode !== "toSeat") {
+        el._path = []; el._mode = "idle";
+        setPos(el, Math.min(L.w - PAD - 20, Math.max(PAD + 20, el._x)), Math.min(L.h - 12, Math.max(L.loungeTop + 34, el._y)));
+      }
+    }
+  }, 200);
+});
 $("#render-close").addEventListener("click", () => { $("#render-panel").hidden = true; });
 $("#randomize").addEventListener("click", () => {
   const keep = { name: draft.name, role: draft.role };
-  draft = { ...draft, ...randomSlime(), skills: draft.skills, ...(editingId ? keep : {}) };
+  draft = { ...draft, ...randomSlime(), skills: draft.skills, room: draft.room, awake: draft.awake, ...(editingId ? keep : {}) };
   syncCreator();
 });
 $("#cancel").addEventListener("click", closeCreator);
@@ -917,7 +1099,8 @@ $("#creator-form").addEventListener("submit", saveSlime);
 $("#creator").addEventListener("click", (e) => { if (e.target.id === "creator") closeCreator(); });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (!$("#creator").hidden) closeCreator();
+  if (!$("#room-modal").hidden) $("#room-modal").hidden = true;
+  else if (!$("#creator").hidden) closeCreator();
   else if (!$("#inbox").hidden) $("#inbox").hidden = true;
   else if (selectedId) closeChat();
 });
