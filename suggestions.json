@@ -1,5 +1,12 @@
 [
   {
+    "id": "campaigns",
+    "icon": "💰",
+    "title": "Campaign Hunter",
+    "pitch": "Goldie browses the Content Rewards marketplace for live clipping, UGC and music campaigns, ranks them by pay per 1K views, budget left and how crowded they are, reads a campaign's rules, and can pass the one you pick to Reel or Snip. Moves into a new Campaign Desk room.",
+    "needs": "Nothing new. Reads the public contentrewards.com pages; you join campaigns yourself."
+  },
+  {
     "id": "editor",
     "icon": "✂️",
     "title": "Video Editor",

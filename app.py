@@ -14,10 +14,14 @@ import anthropic
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 
+import campaigns
 import video_tools
 from skills import HANDLERS as SKILL_HANDLERS, MAX_CHAIN, NEXT_STEP, PASS_TOOL, SKILLS, load_memories, memory_file
 
-HANDLERS = {**SKILL_HANDLERS, **video_tools.HANDLERS}
+# Tools that run outside the village lock and can show files: (result, status, files).
+SLOW_HANDLERS = {**video_tools.HANDLERS, **campaigns.HANDLERS}
+RUNNING = {**video_tools.RUNNING, **campaigns.RUNNING}
+HANDLERS = {**SKILL_HANDLERS, **SLOW_HANDLERS}
 
 load_dotenv()  # reads ANTHROPIC_API_KEY from .env if present
 
@@ -126,6 +130,7 @@ ROOM_ICONS = ["👑", "🎬", "📚", "💻", "✂️", "📤", "🎨", "📈", 
 ROOM_PRESETS = {
     "boss": {"name": "Boss Office", "icon": "👑", "floor": "wood"},
     "editing": {"name": "Editing & Uploading", "icon": "✂️", "floor": "marble"},
+    "campaigns": {"name": "Campaign Desk", "icon": "💼", "floor": "green"},
     "studio": {"name": "Video Studio", "icon": "🎬", "floor": "studio"},
     "research": {"name": "Research Library", "icon": "📚", "floor": "carpet"},
     "tech": {"name": "Tech Room", "icon": "💻", "floor": "tile"},
@@ -134,7 +139,7 @@ ROOM_PRESETS = {
 SKILL_ROOM = {"chief": "boss", "writer": "studio", "shorts": "studio", "trends": "studio",
               "captions": "studio", "covers": "studio", "researcher": "research", "reader": "research",
               "memory": "research", "coder": "tech",
-              "editor": "editing", "uploader": "editing"}
+              "editor": "editing", "uploader": "editing", "campaigns": "campaigns"}
 ROLE_ROOM = [("code", "tech"), ("research", "research"), ("read", "research"), ("memory", "research"),
              ("video", "studio"), ("edit", "studio"), ("caption", "studio"), ("trend", "studio"),
              ("cover", "studio"), ("writ", "studio"), ("chief", "boss"), ("boss", "boss"), ("help", "boss")]
@@ -618,9 +623,9 @@ def run_client_tool(slime, block, sources, files, chain=None):
     handler = HANDLERS.get(block.name)
     if not handler:
         return f"Unknown tool {block.name}."
-    if block.name in video_tools.RUNNING:
-        yield "status", video_tools.RUNNING[block.name]
-    if block.name in video_tools.HANDLERS:   # slow ffmpeg work: don't hold the village lock
+    if block.name in RUNNING:
+        yield "status", RUNNING[block.name]
+    if block.name in SLOW_HANDLERS:   # slow work (ffmpeg, websites): don't hold the village lock
         result, status, made = handler(slime, data)
         files.extend(made)
     else:
