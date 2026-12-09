@@ -227,6 +227,17 @@ legend { font-weight: 800; font-size: 14px; margin-bottom: 7px; padding: 0; }
 .idea-actions { display: flex; gap: 8px; }
 .idea-actions .btn { padding: 6px 12px; font-size: 13.5px; }
 
+.inbox-add { width: 100%; margin-bottom: 10px; }
+.inbox-note { margin: 0 0 12px; padding: 9px 11px; border-radius: 10px; background: #f2fbf5; color: #1f7a45; font-size: 13.5px; font-weight: 700; }
+.idea.added { border-color: #b9e6c9; }
+.attach-btn { padding: 9px 11px; }
+.chat-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px 0; }
+.file-chip { font: inherit; font-size: 12.5px; font-weight: 700; border: 1px solid var(--line); background: #faf8fd; border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+.file-chip:hover { border-color: var(--danger); color: var(--danger); }
+.msg-attached { margin-top: 5px; font-size: 12.5px; font-weight: 700; opacity: .85; }
+.msg-file { display: block; margin-top: 8px; color: var(--accent-dark); font-weight: 700; font-size: 13.5px; text-decoration: none; white-space: normal; }
+.msg-file img { display: block; max-width: 100%; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
+
 @media (max-width: 820px) {
   .layout { flex-direction: column; }
   .room { min-height: 55vh; }

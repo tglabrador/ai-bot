@@ -15,12 +15,16 @@ let selectedId = null;
 const draw = (s) => slimeSVG(s, OPTIONS.colors);
 const bySlimeId = (id) => slimes.find((s) => s.id === id);
 
-async function init() {
-  const res = await fetch("/api/village");
-  const data = await res.json();
+async function loadVillage() {
+  const data = await (await fetch("/api/village")).json();
   OPTIONS = data.options;
   MAX_SLIMES = data.max_slimes;
   slimes = data.slimes;
+}
+
+async function init() {
+  await loadVillage();
+  try { Object.assign(chats, await (await fetch("/api/chats")).json()); } catch { /* no saved chats */ }
   buildCreatorOptions();
   renderRoom();
   loadInbox();
@@ -111,6 +115,8 @@ function renderChat() {
   $("#chat-name").textContent = s.name;
   const persona = OPTIONS.personalities[s.personality]?.label || "";
   $("#chat-meta").textContent = [s.role || "Villager", persona].join(" · ");
+  $("#chat-attach").hidden = !hasSkill(s, "reader");
+  renderPendingFiles();
   $("#chat-skills").innerHTML = (s.skills || []).map((k) => {
     const sk = OPTIONS.skills[k];
     return sk ? `<span class="skill-pill" title="${sk.blurb}">${sk.icon} ${sk.label}</span>` : "";
@@ -120,7 +126,7 @@ function renderChat() {
   log.innerHTML = "";
   const msgs = chats[s.id] || [];
   if (!msgs.length) {
-    const canSearch = (s.skills || []).includes("researcher");
+    const canSearch = hasSkill(s, "researcher");
     addMsg({ role: "hint", content: canSearch
       ? `Say hi to ${s.name}! Ask them to look anything up on the web.`
       : `Say hi to ${s.name}!` });
@@ -129,7 +135,8 @@ function renderChat() {
   $("#chat-send").disabled = busy.has(s.id);
 }
 
-const skillIcons = (s) => (s.skills || []).map((k) => OPTIONS.skills[k]?.icon || "").join("") + ((s.skills || []).length ? " " : "");
+const hasSkill = (s, k) => (s?.skills || []).includes(k) && !!OPTIONS.skills[k];
+const skillIcons = (s) => (s.skills || []).filter((k) => OPTIONS.skills[k]).map((k) => OPTIONS.skills[k]?.icon || "").join("") + ((s.skills || []).length ? " " : "");
 
 // One chat message: the text, plus (for research) what it's doing and the pages it used.
 function msgElement(m) {
@@ -138,6 +145,20 @@ function msgElement(m) {
   const text = document.createElement("div");
   text.textContent = m.pending && !m.content ? "…" : m.content;
   div.appendChild(text);
+  if (m.attached?.length) {
+    const at = document.createElement("div");
+    at.className = "msg-attached";
+    at.textContent = m.attached.map((n) => "📎 " + n).join("  ");
+    div.appendChild(at);
+  }
+  for (const f of m.files || []) {
+    if (!f.url?.startsWith("/files/")) continue;
+    const a = document.createElement("a");
+    a.href = f.url; a.target = "_blank"; a.rel = "noopener"; a.className = "msg-file";
+    if (f.image) { const img = document.createElement("img"); img.src = f.url; img.alt = f.name; a.appendChild(img); }
+    else a.textContent = "📄 " + f.name;
+    div.appendChild(a);
+  }
   if (m.pending && m.status) {
     const st = document.createElement("div");
     st.className = "msg-status";
@@ -169,6 +190,54 @@ function addMsg(m) {
   return div;
 }
 
+function bubbleFor(status) {
+  if (status.startsWith("Asking") || status.includes(" · ")) return "delegating… 👑";
+  if (status.startsWith("Running") || status.startsWith("Writing")) return "crunching… 🧮";
+  if (status.startsWith("Remembered") || status.startsWith("Forgot")) return "noted! 🧠";
+  if (status.startsWith("Saved the script")) return "script saved! 🎬";
+  if (status.startsWith("Reading")) return "reading… 📖";
+  return "searching… 🔍";
+}
+
+// Slimes with Memory keep their chat on the server (without attached file data).
+function saveChat(id) {
+  const messages = (chats[id] || []).filter((m) => !m.pending && !m.error)
+    .map(({ role, content, sources, files, attached }) => ({ role, content, sources, files, attached }));
+  fetch(`/api/chats/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages }) });
+}
+
+// ---- attaching files (File Reader skill)
+let pendingFiles = [];
+const MAX_FILE_MB = 8;
+
+function renderPendingFiles() {
+  const box = $("#chat-files");
+  box.innerHTML = "";
+  box.hidden = !pendingFiles.length;
+  pendingFiles.forEach((f, i) => {
+    const chip = document.createElement("button");
+    chip.type = "button"; chip.className = "file-chip"; chip.title = "Remove";
+    chip.textContent = "📎 " + f.name + "  ✕";
+    chip.addEventListener("click", () => { pendingFiles.splice(i, 1); renderPendingFiles(); });
+    box.appendChild(chip);
+  });
+}
+
+async function attachFiles(list) {
+  for (const file of list) {
+    if (pendingFiles.length >= 5) break;
+    if (file.size > MAX_FILE_MB * 1024 * 1024) { alert(`${file.name} is over ${MAX_FILE_MB} MB.`); continue; }
+    const data = await new Promise((ok, fail) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(",")[1] || "");
+      r.onerror = fail;
+      r.readAsDataURL(file);
+    });
+    pendingFiles.push({ name: file.name, type: file.type || "text/plain", data });
+  }
+  renderPendingFiles();
+}
+
 // The server mixes small JSON notes into the reply between \x1e and \x1f.
 function parseReply(raw, reply) {
   let text = "";
@@ -183,6 +252,7 @@ function parseReply(raw, reply) {
       const note = JSON.parse(raw.slice(start + 1, end));
       if (note.status) reply.status = note.status;
       if (note.sources) reply.sources = note.sources;
+      if (note.files) reply.files = note.files;
     } catch { /* ignore a bad note */ }
     i = end + 1;
   }
@@ -194,15 +264,18 @@ async function sendMessage(e) {
   const id = selectedId;
   const s = bySlimeId(id);
   const input = $("#chat-input");
-  const text = input.value.trim();
-  if (!s || !text || busy.has(id)) return;
+  const files = hasSkill(s, "reader") ? pendingFiles.splice(0) : [];
+  const text = input.value.trim() || (files.length ? "Please read this." : "");
+  if (!s || !text || busy.has(id)) { pendingFiles.unshift(...files); return; }
   input.value = "";
 
   const msgs = (chats[id] ||= []);
   const userMsg = { role: "user", content: text };
+  if (files.length) { userMsg.attachments = files; userMsg.attached = files.map((f) => f.name); }
   const reply = { role: "assistant", content: "", pending: true };
   msgs.push(userMsg, reply);
-  const history = msgs.filter((m) => !m.pending && !m.error).map(({ role, content }) => ({ role, content }));
+  const history = msgs.filter((m) => !m.pending && !m.error)
+    .map(({ role, content, attachments }) => (attachments ? { role, content, attachments } : { role, content }));
 
   busy.add(id);
   els[id]?.classList.add("thinking");
@@ -226,7 +299,7 @@ async function sendMessage(e) {
       parseReply(raw, reply);
       if (reply.status && reply.status !== lastStatus) {
         lastStatus = reply.status;
-        showBubble(id, reply.status.startsWith("Reading") ? "reading… 📖" : "searching… 🔍");
+        showBubble(id, bubbleFor(reply.status));
       }
       if (selectedId === id) {
         const last = $("#chat-log").lastElementChild;
@@ -248,6 +321,7 @@ async function sendMessage(e) {
   }
   busy.delete(id);
   els[id]?.classList.remove("thinking");
+  if (hasSkill(s, "memory")) saveChat(id);
   if (selectedId === id) { renderChat(); $("#chat-input").focus(); }
 }
 
@@ -281,8 +355,7 @@ function buildCreatorOptions() {
     $(`#f-${field}`).innerHTML = Object.entries(opts).map(([k, label]) =>
       `<button type="button" class="chip" data-key="${k}">${label}</button>`).join("");
   }
-  $("#f-skills").innerHTML = Object.entries(OPTIONS.skills).map(([k, sk]) =>
-    `<button type="button" class="card" data-key="${k}" aria-pressed="false"><b>${sk.icon} ${sk.label}</b><span>${sk.blurb}</span></button>`).join("");
+  buildSkillCards();
   $("#f-skills").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-key]");
     if (!btn) return;
@@ -306,6 +379,11 @@ function buildCreatorOptions() {
   $("#f-name").addEventListener("input", (e) => { draft.name = e.target.value; syncCreator(false); });
   $("#f-role").addEventListener("input", (e) => { draft.role = e.target.value; });
   $("#f-custom").addEventListener("input", (e) => { draft.custom_personality = e.target.value; });
+}
+
+function buildSkillCards() {
+  $("#f-skills").innerHTML = Object.entries(OPTIONS.skills).map(([k, sk]) =>
+    `<button type="button" class="card" data-key="${k}" aria-pressed="false"><b>${sk.icon} ${sk.label}</b><span>${sk.blurb}</span></button>`).join("");
 }
 
 function openCreator(id) {
@@ -390,8 +468,11 @@ async function loadInbox() {
 
 function renderInbox() {
   const fresh = suggestions.filter((x) => !x.vote).length;
-  $("#inbox-badge").hidden = !fresh;
-  $("#inbox-badge").textContent = fresh;
+  const liked = suggestions.filter((x) => x.vote === "liked").length;
+  $("#inbox-badge").hidden = !(fresh + liked);
+  $("#inbox-badge").textContent = fresh + liked;
+  $("#inbox-add").hidden = !liked;
+  $("#inbox-add").textContent = `Add ${liked} liked skill${liked === 1 ? "" : "s"}`;
   const list = $("#inbox-list");
   list.innerHTML = "";
   for (const sg of suggestions) {
@@ -400,7 +481,8 @@ function renderInbox() {
     card.innerHTML = `<div class="idea-title"><span class="idea-icon"></span><b></b><em></em></div><p class="idea-pitch"></p><p class="idea-needs"></p><div class="idea-actions"></div>`;
     card.querySelector(".idea-icon").textContent = sg.icon;
     card.querySelector("b").textContent = sg.title;
-    card.querySelector("em").textContent = sg.vote === "liked" ? "liked 💚" : sg.vote === "dismissed" ? "not now" : "new";
+    card.querySelector("em").textContent =
+      { liked: "liked 💚", dismissed: "not now", added: "added ✓" }[sg.vote] || "new";
     card.querySelector(".idea-pitch").textContent = sg.pitch;
     card.querySelector(".idea-needs").textContent = "Needs: " + sg.needs;
     const actions = card.querySelector(".idea-actions");
@@ -410,7 +492,8 @@ function renderInbox() {
       b.addEventListener("click", () => voteSuggestion(sg, vote));
       actions.appendChild(b);
     };
-    if (sg.vote) button("Undo", "btn-ghost", null);
+    if (sg.vote === "added") actions.remove();
+    else if (sg.vote) button("Undo", "btn-ghost", null);
     else { button("I like it", "btn-primary", "liked"); button("Not now", "btn-ghost", "dismissed"); }
     list.appendChild(card);
   }
@@ -423,6 +506,34 @@ async function voteSuggestion(sg, vote) {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ vote }),
   });
 }
+
+async function addLiked() {
+  const btn = $("#inbox-add");
+  btn.disabled = true;
+  const res = await (await fetch("/api/suggestions/add-liked", { method: "POST" })).json();
+  await loadVillage();
+  buildSkillCards();
+  renderRoom();
+  renderChat();
+  await loadInbox();
+  btn.disabled = false;
+  const names = res.added.map((sid) => suggestions.find((x) => x.id === sid)?.title || sid);
+  $("#inbox-note").hidden = false;
+  $("#inbox-note").textContent = (names.length
+    ? `Added: ${names.join(", ")}. Give them to a slime with its Edit button.`
+    : "Nothing new to add.")
+    + (res.waiting.length ? ` Still being built: ${res.waiting.length}. Ask Claude to build them.` : "");
+}
+
+$("#inbox-add").addEventListener("click", addLiked);
+$("#chat-attach").addEventListener("click", () => $("#chat-file-input").click());
+$("#chat-file-input").addEventListener("change", (e) => { attachFiles([...e.target.files]); e.target.value = ""; });
+$("#chat-log").addEventListener("dragover", (e) => { if (hasSkill(bySlimeId(selectedId), "reader")) e.preventDefault(); });
+$("#chat-log").addEventListener("drop", (e) => {
+  if (!hasSkill(bySlimeId(selectedId), "reader")) return;
+  e.preventDefault();
+  attachFiles([...e.dataTransfer.files]);
+});
 
 $("#inbox-btn").addEventListener("click", () => { $("#inbox").hidden = !$("#inbox").hidden; });
 $("#inbox-close").addEventListener("click", () => { $("#inbox").hidden = true; });
