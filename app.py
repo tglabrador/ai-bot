@@ -574,7 +574,7 @@ def chat(slime_id):
                 claude_problem = "Could not reach Claude. Check your internet connection."
                 rest_claude(30, claude_problem)
         if mode == "local" or (claude_problem and mode == "auto" and not sent):
-            local = local_ai.status()
+            local = local_ai.ensure_running()   # starts Ollama if it's installed but off
             if local["ready"]:
                 if claude_problem:
                     why = claude_problem.split(".")[0]
@@ -585,7 +585,7 @@ def chat(slime_id):
                 except local_ai.LocalError as e:
                     claude_problem = f"The free local AI had a problem: {e}"
             else:
-                hint = ("The free local AI isn't running. Start Ollama (it's in the Start menu) and make sure "
+                hint = ("The free local AI couldn't be started. Open Ollama from the Start menu and make sure "
                         f"the {local_ai.LOCAL_MODEL} model is downloaded.")
                 claude_problem = f"{claude_problem} {hint}" if claude_problem else hint
         if claude_problem:
@@ -1091,4 +1091,6 @@ def save_chat(slime_id):
 
 
 if __name__ == "__main__":
+    if os.environ.get("WERKZEUG_RUN_MAIN") == "true":   # the reloader's worker, so it runs once
+        threading.Thread(target=local_ai.ensure_running, daemon=True).start()
     app.run(debug=True, port=5000)

@@ -7,7 +7,11 @@ search, passing work along) but not Claude's web search, web pages or code runni
 
 import json
 import os
+import shutil
+import subprocess
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -30,6 +34,48 @@ def status():
         return {"running": False, "ready": False, "model": LOCAL_MODEL}
     want = LOCAL_MODEL if ":" in LOCAL_MODEL else LOCAL_MODEL + ":latest"
     return {"running": True, "ready": want in names, "model": LOCAL_MODEL}
+
+
+_last_start = 0.0
+
+
+def _ollama_exe():
+    found = shutil.which("ollama")
+    if found:
+        return found
+    guess = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe")
+    return guess if os.path.exists(guess) else None
+
+
+def ensure_running(wait=15):
+    """Start Ollama in the background if it's installed here but not running.
+
+    Only for an Ollama on this computer (OLLAMA_URL on localhost). Tries at most once every
+    30 seconds, then waits up to `wait` seconds for it to answer. Returns status()."""
+    global _last_start
+    st = status()
+    if st["running"]:
+        return st
+    host = urllib.parse.urlparse(OLLAMA_URL).hostname
+    exe = _ollama_exe()
+    if host not in ("127.0.0.1", "localhost", "::1") or not exe or time.time() - _last_start < 30:
+        return st
+    _last_start = time.time()
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+    except OSError:
+        return st
+    end = time.time() + wait
+    while time.time() < end:
+        time.sleep(0.5)
+        st = status()
+        if st["running"]:
+            break
+    return st
 
 
 def ollama_tool(t):
