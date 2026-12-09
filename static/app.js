@@ -10,6 +10,10 @@ let slimes = [];
 const chats = {};        // slime id -> [{role, content, pending?, error?}]
 const busy = new Set();  // slimes currently answering
 const els = {};          // slime id -> element in the room
+const desks = {};        // slime id -> {desk, chair} elements
+// Slimes sitting at their desks (remembered across reloads).
+const seated = new Set(JSON.parse(localStorage.getItem("seated") || "[]"));
+const saveSeated = () => localStorage.setItem("seated", JSON.stringify([...seated]));
 let selectedId = null;
 
 const draw = (s) => slimeSVG(s, OPTIONS.colors);
@@ -38,6 +42,10 @@ function renderRoom() {
   for (const id of Object.keys(els)) {
     if (!bySlimeId(id)) { els[id].remove(); delete els[id]; }
   }
+  for (const id of Object.keys(desks)) {
+    if (!bySlimeId(id)) { desks[id].desk.remove(); desks[id].chair.remove(); delete desks[id]; seated.delete(id); }
+  }
+  slimes.forEach((s, i) => renderDesk(s, i));
   for (const s of slimes) {
     let el = els[s.id];
     if (!el) {
@@ -47,36 +55,119 @@ function renderRoom() {
       el.addEventListener("click", () => selectSlime(s.id));
       floor.appendChild(el);
       els[s.id] = el;
-      place(el, rand(10, 85), rand(4, 42), true);
+      place(el, rand(10, 85), rand(4, 60), true);
       el._next = Date.now() + rand(800, 4000);
     }
     el.querySelector(".body").innerHTML = draw(s);
     el.querySelector(".tag").textContent = skillIcons(s) + s.name;
     el.title = `${s.name}${s.role ? " · " + s.role : ""}`;
     el.classList.toggle("selected", s.id === selectedId);
+    if (seated.has(s.id) && !el._walking) sitAt(s.id, true);
   }
   $("#empty-room").hidden = slimes.length > 0;
   $("#count").textContent = `${slimes.length} / ${MAX_SLIMES} slimes`;
   $("#new-slime").disabled = slimes.length >= MAX_SLIMES;
 }
 
-// Slimes further back (higher up the floor) are drawn smaller and behind.
-function place(el, x, y, instant) {
+// Things further back (higher up the floor) are drawn smaller and behind.
+// Each depth has three layers: chair (0), slime (1), desk (2).
+const depthAt = (y) => 1 - y / 100 * 0.75;
+
+function place(el, x, y, instant, layer = 1, dx = 0, dy = 0) {
   if (instant) el.style.transition = "none";
-  el.style.left = x + "%";
-  el.style.bottom = y + "%";
-  el.style.setProperty("--depth", (1 - y / 100 * 0.75).toFixed(3));
-  el.style.zIndex = String(100 - Math.round(y));
+  const d = depthAt(y);
+  el.style.left = dx ? `calc(${x}% + ${(dx * d).toFixed(1)}px)` : x + "%";
+  el.style.bottom = dy ? `calc(${y}% + ${(dy * d).toFixed(1)}px)` : y + "%";
+  el.style.setProperty("--depth", d.toFixed(3));
+  el.style.zIndex = String((100 - Math.round(y)) * 3 + layer);
   el._x = x; el._y = y;
   if (instant) requestAnimationFrame(() => (el.style.transition = ""));
+}
+
+// ---------------------------------------------------------------- desks
+
+// Up to 12 desks: 3 rows of 4, front row first.
+function deskSpot(i) {
+  return { x: 14 + (i % 4) * 24, y: [9, 35, 61][Math.floor(i / 4)] ?? 61 };
+}
+const SEAT_DX = 19, SEAT_DY = 21;   // where the slime sits, relative to its desk
+
+function renderDesk(s, i) {
+  let d = desks[s.id];
+  if (!d) {
+    const chair = document.createElement("div");
+    chair.className = "chair";
+    chair.innerHTML = chairSVG();
+    const desk = document.createElement("div");
+    desk.className = "desk";
+    desk.innerHTML = deskSVG() + `<div class="desk-sign"><b></b><span></span></div>`;
+    for (const part of [chair, desk]) {
+      part.addEventListener("click", () => toggleSeat(s.id));
+      $("#floor").appendChild(part);
+    }
+    desk.tabIndex = 0;
+    desk.setAttribute("role", "button");
+    desk.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSeat(s.id); } });
+    d = desks[s.id] = { desk, chair };
+  }
+  const spot = deskSpot(i);
+  place(d.chair, spot.x, spot.y, true, 0);
+  place(d.desk, spot.x, spot.y, true, 2);
+  d.desk.querySelector("b").textContent = s.role || "Villager";
+  d.desk.querySelector("span").textContent = s.name;
+  d.desk.title = seated.has(s.id) ? `${s.name}'s desk: click to take a break` : `${s.name}'s desk: click to send them to work`;
+  d.desk.setAttribute("aria-label", d.desk.title);
+  d.desk.classList.toggle("selected", s.id === selectedId);
+  d.desk.classList.toggle("in-use", seated.has(s.id));
+  d.desk.classList.toggle("working", busy.has(s.id));
+}
+
+// Walk a slime to its desk and sit down.
+function sitAt(id, instant) {
+  const el = els[id];
+  const i = slimes.findIndex((s) => s.id === id);
+  if (!el || i < 0) return;
+  const spot = deskSpot(i);
+  seated.add(id);
+  if (instant) {
+    el.classList.add("seated");
+    place(el, spot.x, spot.y, true, 1, SEAT_DX, SEAT_DY);
+    return;
+  }
+  el._walking = true;
+  el.classList.add("moving");
+  place(el, spot.x, spot.y, false, 1, SEAT_DX, SEAT_DY);
+  setTimeout(() => {
+    el._walking = false;
+    el.classList.remove("moving");
+    if (seated.has(id)) el.classList.add("seated");
+  }, 2400);
+}
+
+function standUp(id) {
+  const el = els[id];
+  seated.delete(id);
+  if (!el) return;
+  el.classList.remove("seated");
+  // Step out in front of the desk, then wander as usual.
+  place(el, el._x, Math.max(2, el._y - 8));
+  el._next = Date.now() + 2500;
+}
+
+function toggleSeat(id) {
+  if (busy.has(id)) return;              // working: stay at the desk
+  if (seated.has(id)) { standUp(id); showBubble(id, "Break time! ☕", 1800); }
+  else { sitAt(id); showBubble(id, "To work! 💼", 1800); }
+  saveSeated();
+  renderRoom();
 }
 
 function wander() {
   const now = Date.now();
   for (const [id, el] of Object.entries(els)) {
-    if (busy.has(id) || now < el._next) continue;
+    if (busy.has(id) || seated.has(id) || now < el._next) continue;
     const x = Math.min(88, Math.max(8, el._x + rand(-22, 22)));
-    const y = Math.min(44, Math.max(3, el._y + rand(-12, 12)));
+    const y = Math.min(62, Math.max(3, el._y + rand(-12, 12)));
     el.classList.add("moving");
     place(el, x, y);
     setTimeout(() => el.classList.remove("moving"), 2400);
@@ -278,6 +369,8 @@ async function sendMessage(e) {
     .map(({ role, content, attachments }) => (attachments ? { role, content, attachments } : { role, content }));
 
   busy.add(id);
+  if (!seated.has(id)) { sitAt(id); saveSeated(); }
+  renderRoom();
   els[id]?.classList.add("thinking");
   showBubble(id, "thinking…");
   renderChat();
@@ -321,6 +414,7 @@ async function sendMessage(e) {
   }
   busy.delete(id);
   els[id]?.classList.remove("thinking");
+  renderRoom();
   if (hasSkill(s, "memory")) saveChat(id);
   if (selectedId === id) { renderChat(); $("#chat-input").focus(); }
 }

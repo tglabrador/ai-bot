@@ -206,3 +206,39 @@ function slimeSVG(slime, colors) {
     <g transform="translate(20 2)">${part(HAT, slime.hat)}</g>
   </svg>`;
 }
+
+// ---------------------------------------------------------------- office furniture
+// A workstation is two pieces so a seated slime can go between them:
+// the chair (behind the slime) and the desk with its PC (in front).
+// Both share the same 160px-wide frame and bottom edge.
+
+function chairSVG() {
+  return `<svg viewBox="0 0 160 140" xmlns="http://www.w3.org/2000/svg" class="furniture-svg">
+    <rect x="94" y="96" width="10" height="24" fill="#3d4656"/>
+    <rect x="70" y="40" width="58" height="60" rx="16" fill="#4a5568" stroke="#2f3746" stroke-width="3"/>
+    <rect x="80" y="47" width="38" height="44" rx="11" fill="#5a677c"/>
+  </svg>`;
+}
+
+function deskSVG() {
+  return `<svg viewBox="0 0 160 100" xmlns="http://www.w3.org/2000/svg" class="furniture-svg">
+    <!-- PC: screen, stand, keyboard -->
+    <rect x="27" y="30" width="7" height="11" fill="#3d4656"/>
+    <rect x="19" y="38" width="23" height="4" rx="2" fill="#3d4656"/>
+    <rect x="4" y="2" width="54" height="33" rx="4" fill="#2b2f3a"/>
+    <rect class="pc-screen" x="8" y="6" width="46" height="25" rx="2"/>
+    <g class="pc-code">
+      <rect x="12" y="10" width="20" height="3" rx="1.5"/>
+      <rect x="16" y="16" width="26" height="3" rx="1.5"/>
+      <rect x="16" y="22" width="14" height="3" rx="1.5"/>
+    </g>
+    <rect x="66" y="35" width="36" height="6" rx="2" fill="#e8ecf2" stroke="#b6bfcc" stroke-width="1.5"/>
+    <!-- mug -->
+    <rect x="134" y="28" width="12" height="13" rx="2" fill="#fff" stroke="#c7cfdb" stroke-width="1.5"/>
+    <path d="M146 31 q6 0 6 4 q0 4 -6 4" fill="none" stroke="#c7cfdb" stroke-width="2"/>
+    <!-- desk top and front panel -->
+    <rect x="2" y="40" width="156" height="10" rx="3" fill="#d9b48b" stroke="#a97c52" stroke-width="2"/>
+    <rect x="10" y="50" width="140" height="46" fill="#c49a6c" stroke="#a97c52" stroke-width="2"/>
+    <rect x="14" y="54" width="132" height="2" fill="rgba(0,0,0,.08)"/>
+  </svg>`;
+}
