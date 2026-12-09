@@ -9,6 +9,7 @@ let MAX_SLIMES = 12;
 let slimes = [];
 const chats = {};        // slime id -> [{role, content, pending?, error?}]
 const busy = new Set();  // slimes currently answering
+const rendering = new Set();  // slimes currently rendering a video
 const els = {};          // slime id -> element in the room
 const desks = {};        // slime id -> {desk, chair} elements
 // Slimes sitting at their desks: the one you're chatting with, and any still answering.
@@ -125,7 +126,7 @@ function renderDesk(s, i) {
   d.desk.setAttribute("aria-label", d.desk.title);
   d.desk.classList.toggle("selected", s.id === selectedId);
   d.desk.classList.toggle("in-use", seated.has(s.id));
-  d.desk.classList.toggle("working", busy.has(s.id));
+  d.desk.classList.toggle("working", busy.has(s.id) || rendering.has(s.id));
 }
 
 // The seat, as a floor position (the px offset turned into % of the floor).
@@ -306,7 +307,7 @@ function tick(now) {
 // Seat whoever should be at work, and let everyone else get up.
 function syncSeats() {
   for (const s of slimes) {
-    const atWork = s.id === selectedId || busy.has(s.id);
+    const atWork = s.id === selectedId || busy.has(s.id) || rendering.has(s.id);
     if (atWork && !seated.has(s.id)) sitAt(s.id);
     else if (!atWork && seated.has(s.id)) standUp(s.id);
   }
@@ -352,6 +353,8 @@ function renderChat() {
   const persona = OPTIONS.personalities[s.personality]?.label || "";
   $("#chat-meta").textContent = [s.role || "Villager", persona].join(" · ");
   $("#chat-attach").hidden = !hasSkill(s, "reader");
+  $("#render-btn").hidden = !hasSkill(s, "shorts");
+  if (!hasSkill(s, "shorts")) $("#render-panel").hidden = true;
   renderPendingFiles();
   $("#chat-skills").innerHTML = (s.skills || []).map((k) => {
     const sk = OPTIONS.skills[k];
@@ -376,6 +379,7 @@ const skillIcons = (s) => (s.skills || []).filter((k) => OPTIONS.skills[k]).map(
 
 // One chat message: the text, plus (for research) what it's doing and the pages it used.
 function msgElement(m) {
+  if (m.role === "render") return renderMsgElement(m);
   const div = document.createElement("div");
   div.className = "msg " + (m.error ? "assistant error" : m.role);
   const text = document.createElement("div");
@@ -421,6 +425,7 @@ function msgElement(m) {
 function addMsg(m) {
   const log = $("#chat-log");
   const div = msgElement(m);
+  div._msg = m;
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
   return div;
@@ -510,7 +515,7 @@ async function sendMessage(e) {
   if (files.length) { userMsg.attachments = files; userMsg.attached = files.map((f) => f.name); }
   const reply = { role: "assistant", content: "", pending: true };
   msgs.push(userMsg, reply);
-  const history = msgs.filter((m) => !m.pending && !m.error)
+  const history = msgs.filter((m) => !m.pending && !m.error && m.role !== "render")
     .map(({ role, content, attachments }) => (attachments ? { role, content, attachments } : { role, content }));
 
   busy.add(id);
@@ -695,6 +700,120 @@ async function deleteSlime() {
   renderChat();
 }
 
+// ---------------------------------------------------------------- Reel's Render button
+
+function renderMsgElement(m) {
+  const div = document.createElement("div");
+  div.className = "msg render" + (m.status === "error" ? " error" : "");
+  const title = document.createElement("b");
+  title.textContent = `🎬 ${m.video}${m.voice ? " (with voice)" : ""}`;
+  div.appendChild(title);
+  if (m.status === "running") {
+    const step = document.createElement("div");
+    step.className = "render-step";
+    step.textContent = `${m.step || "Starting…"} ${Math.round(m.progress || 0)}%`;
+    const bar = document.createElement("div");
+    bar.className = "render-bar";
+    bar.innerHTML = "<span></span>";
+    bar.firstChild.style.width = `${m.progress || 0}%`;
+    div.append(step, bar);
+  } else if (m.status === "done" && /^[\w-]+\.mp4$/.test(m.file || "")) {
+    const video = document.createElement("video");
+    video.controls = true; video.preload = "metadata"; video.src = `/videos/${m.file}`;
+    const link = document.createElement("a");
+    link.href = `/videos/${m.file}`; link.download = m.file; link.textContent = "⬇ Download " + m.file;
+    div.append(video, link);
+  } else if (m.status === "error") {
+    const err = document.createElement("pre");
+    err.textContent = m.error || "Something went wrong.";
+    div.appendChild(err);
+  }
+  return div;
+}
+
+async function openRenderPanel() {
+  const panel = $("#render-panel");
+  panel.hidden = !panel.hidden;
+  if (panel.hidden) return;
+  $("#render-note").hidden = true;
+  $("#render-list").innerHTML = `<p class="rp-note">Loading videos…</p>`;
+  const res = await fetch("/api/render/videos");
+  const data = await res.json();
+  if (!res.ok) { $("#render-list").innerHTML = ""; return renderNote(data.error); }
+  const voice = $("#render-voice");
+  voice.disabled = !data.voice_key;
+  if (!data.voice_key) { voice.checked = false; renderNote("To add voices, put your ElevenLabs key after ELEVENLABS_API_KEY= in the shorts creator's .env file."); }
+  const list = $("#render-list");
+  list.innerHTML = "";
+  for (const v of data.videos) {
+    const row = document.createElement("div");
+    row.className = "rp-row";
+    const name = document.createElement("span");
+    name.className = "rp-name";
+    name.textContent = `${v.id} · ${Math.round(v.seconds || 0)}s`;
+    row.appendChild(name);
+    if (v.rendered) {
+      const watch = document.createElement("button");
+      watch.type = "button"; watch.className = "btn btn-ghost"; watch.textContent = "Watch";
+      watch.addEventListener("click", () => showRendered(v.id, v.rendered));
+      row.appendChild(watch);
+    }
+    const go = document.createElement("button");
+    go.type = "button"; go.className = "btn btn-primary"; go.textContent = v.rendered ? "Render again" : "Render";
+    go.addEventListener("click", () => startRender(v.id, voice.checked && v.can_voice));
+    row.appendChild(go);
+    list.appendChild(row);
+  }
+  $("#render-briefs").innerHTML = "";
+  if (data.briefs.length) {
+    const p = document.createElement("p");
+    p.className = "rp-note";
+    p.textContent = "Scripts Reel saved that aren't built yet: " + data.briefs.join(", ")
+      + ". Open the shorts creator folder in Claude Code and say \"make the short from <folder>/script.md\"; it then appears above.";
+    $("#render-briefs").appendChild(p);
+  }
+}
+
+function renderNote(text) {
+  $("#render-note").textContent = text;
+  $("#render-note").hidden = false;
+}
+
+function showRendered(video, file) {
+  const id = selectedId;
+  (chats[id] ||= []).push({ role: "render", video, status: "done", file });
+  $("#render-panel").hidden = true;
+  renderChat();
+}
+
+async function startRender(video, voice) {
+  const id = selectedId;
+  const res = await fetch("/api/render", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ video, voice }),
+  });
+  const job = await res.json();
+  if (!res.ok) return renderNote(job.error);
+  $("#render-panel").hidden = true;
+  const msg = { role: "render", video, voice, status: "running", progress: 0, step: job.step };
+  (chats[id] ||= []).push(msg);
+  rendering.add(id);
+  syncSeats();
+  showBubble(id, "Rolling camera! 🎬", 2500);
+  renderChat();
+  while (msg.status === "running") {
+    await new Promise((r) => setTimeout(r, 1000));
+    try { Object.assign(msg, await (await fetch(`/api/render/${job.id}`)).json()); } catch { /* try again */ }
+    if (selectedId === id) {
+      const el = [...$("#chat-log").children].find((c) => c._msg === msg);
+      if (el) { const fresh = msgElement(msg); fresh._msg = msg; el.replaceWith(fresh); }
+    }
+  }
+  rendering.delete(id);
+  syncSeats();
+  showBubble(id, msg.status === "done" ? "It's a wrap! 🍿" : "uh oh… 🎞️", 3000);
+  if (selectedId === id) renderChat();
+}
+
 // ---------------------------------------------------------------- suggestions inbox
 
 let suggestions = [];
@@ -785,6 +904,8 @@ $("#inbox-close").addEventListener("click", () => { $("#inbox").hidden = true; }
 $("#new-slime").addEventListener("click", () => openCreator());
 $("#edit-slime").addEventListener("click", () => openCreator(selectedId));
 $("#close-chat").addEventListener("click", closeChat);
+$("#render-btn").addEventListener("click", openRenderPanel);
+$("#render-close").addEventListener("click", () => { $("#render-panel").hidden = true; });
 $("#randomize").addEventListener("click", () => {
   const keep = { name: draft.name, role: draft.role };
   draft = { ...draft, ...randomSlime(), skills: draft.skills, ...(editingId ? keep : {}) };

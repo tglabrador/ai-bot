@@ -581,6 +581,42 @@ def add_liked():
 
 
 # ---------------------------------------------------------------------------
+# Reel's Render button (renders videos in the shorts creator project)
+# ---------------------------------------------------------------------------
+
+import render  # noqa: E402
+
+
+@app.get("/api/render/videos")
+def render_videos():
+    if not render.available():
+        return jsonify({"error": f"The shorts creator isn't set up at {render.SHORTS_DIR}."}), 404
+    return jsonify(render.list_videos())
+
+
+@app.post("/api/render")
+def render_start():
+    body = request.get_json(force=True) or {}
+    job, error = render.start(str(body.get("video", "")), bool(body.get("voice")))
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(job)
+
+
+@app.get("/api/render/<jid>")
+def render_status(jid):
+    job = render.get(jid)
+    return jsonify(job) if job else (jsonify({"error": "No such render."}), 404)
+
+
+@app.get("/videos/<name>")
+def rendered_video(name):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.mp4", name):
+        abort(404)
+    return send_from_directory(render.OUT_DIR, name)
+
+
+# ---------------------------------------------------------------------------
 # Saved chats (for slimes with the Memory skill)
 # ---------------------------------------------------------------------------
 
