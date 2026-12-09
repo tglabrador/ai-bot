@@ -178,10 +178,14 @@ def system_prompt(slime):
         "Keep replies conversational and fairly short unless the user asks for detail. "
         "Use roleplay actions like *wobbles* only occasionally."
         + "".join(f"\n\n{skill_prompt(k, slime)}" for k in active_skills(slime))
-        + ("" if "researcher" in active_skills(slime) else
+        + ("" if can_search(slime) or "chief" in active_skills(slime) else
            "\n\nYou can't browse the web. If the user needs something looked up, say so kindly and "
            "suggest they ask a slime with the Researcher skill.")
     )
+
+
+def can_search(slime):
+    return any(t.get("name") == "web_search" for k in active_skills(slime) for t in SKILLS[k].get("tools", []))
 
 
 def added_skills():

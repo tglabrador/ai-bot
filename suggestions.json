@@ -40,5 +40,26 @@
     "title": "Video Maker",
     "pitch": "Ask for a YouTube Short on any topic; the slime writes the script and beats, then hands it to the shorts creator you installed to render the video.",
     "needs": "Your ElevenLabs key in the shorts creator's .env. Best done after Chief Slime."
+  },
+  {
+    "id": "trends",
+    "icon": "📈",
+    "title": "Trend Scout",
+    "pitch": "Searches what's trending right now on TikTok, YouTube Shorts and Facebook Reels in your niche, and turns it into video ideas with hooks.",
+    "needs": "Nothing new. Uses web search."
+  },
+  {
+    "id": "captions",
+    "icon": "#️⃣",
+    "title": "Caption Pro",
+    "pitch": "Writes ready-to-paste titles, captions and hashtags for each platform, plus the first-second on-screen text and a comment to pin.",
+    "needs": "Nothing new."
+  },
+  {
+    "id": "covers",
+    "icon": "🖼️",
+    "title": "Cover Designer",
+    "pitch": "Designs 1080×1920 cover images for your videos, with bold text placed where the app buttons won't hide it.",
+    "needs": "Nothing new. Runs in Anthropic's sandbox."
   }
 ]
