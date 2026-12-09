@@ -49,7 +49,7 @@ const ROW_H = 104;        // one row of desks, with the aisle under it
 const DESK_DROP = 84;     // desk bottom, from the top of its row
 const LOUNGE_H = 84;      // open floor at the front of the room
 const PAD = 14;
-const SEAT_DX = 11, SEAT_UP = 17;   // where a slime sits, relative to its desk
+const SEAT_DX = 11, SEAT_UP = 30;   // where a slime sits, relative to its desk
 
 const LOUNGE_DECOR = {
   wood: ["🛋️", "🪴"], tile: ["🖨️", "🗄️", "🪴"], carpet: ["🛋️", "📚", "🪴"],
