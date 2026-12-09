@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Bot</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; height: 100vh; display: flex; flex-direction: column;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #f4f4f6; color: #1d1d1f;
+    }
+    header { padding: 14px 20px; background: #fff; border-bottom: 1px solid #e3e3e8; font-weight: 600; }
+    #chat { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+    .msg { max-width: 75%; padding: 10px 14px; border-radius: 14px; line-height: 1.45; white-space: pre-wrap; word-wrap: break-word; }
+    .user { align-self: flex-end; background: #2f6fed; color: #fff; border-bottom-right-radius: 4px; }
+    .assistant { align-self: flex-start; background: #fff; border: 1px solid #e3e3e8; border-bottom-left-radius: 4px; }
+    .empty { margin: auto; color: #8a8a90; }
+    form { display: flex; gap: 8px; padding: 14px 20px; background: #fff; border-top: 1px solid #e3e3e8; }
+    textarea {
+      flex: 1; resize: none; height: 44px; padding: 11px 14px; font: inherit;
+      border: 1px solid #d0d0d6; border-radius: 10px; outline: none;
+    }
+    textarea:focus { border-color: #2f6fed; }
+    button { padding: 0 20px; font: inherit; font-weight: 600; border: 0; border-radius: 10px; background: #2f6fed; color: #fff; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+  </style>
+</head>
+<body>
+  <header>AI Bot</header>
+  <main id="chat"><p class="empty" id="empty">Say hi to start chatting.</p></main>
+  <form id="form">
+    <textarea id="input" placeholder="Type a message… (Enter to send, Shift+Enter for a new line)" autofocus></textarea>
+    <button id="send" type="submit">Send</button>
+  </form>
+
+<script>
+  const chat = document.getElementById("chat");
+  const form = document.getElementById("form");
+  const input = document.getElementById("input");
+  const send = document.getElementById("send");
+  const messages = [];  // the whole conversation, sent to the server each turn
+
+  function addBubble(role, text) {
+    document.getElementById("empty")?.remove();
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+    return div;
+  }
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text || send.disabled) return;
+    input.value = "";
+    send.disabled = true;
+
+    messages.push({ role: "user", content: text });
+    addBubble("user", text);
+    const bubble = addBubble("assistant", "…");
+
+    let reply = "";
+    try {
+      const res = await fetch("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages }),
+      });
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        reply += decoder.decode(value, { stream: true });
+        bubble.textContent = reply;
+        chat.scrollTop = chat.scrollHeight;
+      }
+    } catch (err) {
+      reply = "[Error] Lost connection to the server.";
+      bubble.textContent = reply;
+    }
+
+    if (reply && !reply.startsWith("[Error]")) {
+      messages.push({ role: "assistant", content: reply });
+    } else {
+      messages.pop();  // drop the failed user turn so you can retry
+    }
+    send.disabled = false;
+    input.focus();
+  });
+</script>
+</body>
+</html>
